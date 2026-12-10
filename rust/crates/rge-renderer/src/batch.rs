@@ -152,6 +152,12 @@ impl SpriteBatcher {
             append_physics_debug_overlay(&mut frame, world);
         }
 
+        if !world.play_mode {
+            if let Some(selected_id) = world.selected_entity_id.as_deref() {
+                append_selection_gizmo(&mut frame, world, selected_id);
+            }
+        }
+
         frame
     }
 }
@@ -259,5 +265,82 @@ fn append_physics_debug_overlay(frame: &mut BuiltFrame, world: &WorldState) {
             );
             frame.debug_quad_count += 1;
         }
+    }
+}
+
+fn append_selection_gizmo(frame: &mut BuiltFrame, world: &WorldState, entity_id: &str) {
+    let Some(scene) = world.active_scene() else {
+        return;
+    };
+    let Some(entity) = scene.entities.iter().find(|e| e.id == entity_id) else {
+        return;
+    };
+    let transforms = world.resolve_world_transforms();
+    let Some(wt) = transforms.get(entity_id) else {
+        return;
+    };
+
+    let (hw, hh) = if let Some(sprite) = &entity.sprite {
+        (
+            sprite.size[0] * 0.5 * wt.scale[0].abs(),
+            sprite.size[1] * 0.5 * wt.scale[1].abs(),
+        )
+    } else {
+        (24.0 * wt.scale[0].abs(), 24.0 * wt.scale[1].abs())
+    };
+
+    let thickness = (2.5 / world.camera.zoom.max(0.25)).clamp(1.2, 7.0);
+    let half_t = thickness * 0.5;
+    let pad = thickness * 1.5;
+    let box_hw = hw + pad;
+    let box_hh = hh + pad;
+    let accent = [0.22, 0.74, 0.97, 0.98]; // Cyan selection highlight
+    let handle_color = [1.0, 0.84, 0.25, 1.0]; // Amber corner handles
+
+    let (sin, cos) = wt.rotation_rad.sin_cos();
+    let edges = [
+        ([0.0, box_hh], [box_hw + half_t, half_t]),
+        ([0.0, -box_hh], [box_hw + half_t, half_t]),
+        ([-box_hw, 0.0], [half_t, box_hh + half_t]),
+        ([box_hw, 0.0], [half_t, box_hh + half_t]),
+    ];
+
+    for ([lx, ly], edge_half) in edges {
+        let wx = wt.position[0] + lx * cos - ly * sin;
+        let wy = wt.position[1] + lx * sin + ly * cos;
+        push_quad(
+            frame,
+            DEBUG_WHITE_ASSET,
+            [wx, wy],
+            wt.rotation_rad,
+            edge_half,
+            [0.0, 0.0, 1.0, 1.0],
+            accent,
+        );
+        frame.debug_quad_count += 1;
+    }
+
+    // Corner handles + center pivot crosshair
+    let handle_half = (4.5 / world.camera.zoom.max(0.25)).clamp(2.5, 10.0);
+    let corners = [
+        [-box_hw, -box_hh],
+        [box_hw, -box_hh],
+        [box_hw, box_hh],
+        [-box_hw, box_hh],
+        [0.0, 0.0],
+    ];
+    for [lx, ly] in corners {
+        let wx = wt.position[0] + lx * cos - ly * sin;
+        let wy = wt.position[1] + lx * sin + ly * cos;
+        push_quad(
+            frame,
+            DEBUG_WHITE_ASSET,
+            [wx, wy],
+            wt.rotation_rad,
+            [handle_half, handle_half],
+            [0.0, 0.0, 1.0, 1.0],
+            handle_color,
+        );
+        frame.debug_quad_count += 1;
     }
 }

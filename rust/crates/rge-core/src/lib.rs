@@ -2,10 +2,12 @@
 //! transform hierarchy, and fixed-timestep clock.
 
 pub mod camera;
+pub mod editor;
 pub mod input;
 pub mod world;
 
 pub use camera::ViewportCamera;
+pub use editor::{EditorHistory, EditorSession, EditorStateSnapshot, EntityPatch, EntitySummary};
 pub use input::InputManager;
 pub use world::{CoreError, EngineStats, WorldState, WorldTransform};
 
@@ -173,5 +175,137 @@ mod tests {
             .unwrap();
         assert!(!coin.active, "coin should be destroyed on trigger enter");
         assert!(!world.audio.drain_events().is_empty());
+    }
+
+    #[test]
+    fn editor_session_pick_drag_snap_undo_redo_and_play_restore() {
+        let project =
+            RgeArchive::open_and_validate(minimal_rge_path(), &ArchiveLimits::default()).unwrap();
+        let mut world = WorldState::from_project(project).unwrap();
+        world.camera.set_viewport_size(1280, 720);
+
+        let mut editor = EditorSession::new();
+        editor.reset_for_loaded_project(&mut world);
+        assert!(!editor.play_mode);
+        assert!(!world.play_mode);
+        // Edit mode pauses simulation ticks.
+        assert_eq!(world.step(0.05), 0);
+
+        // Pick player entity at its projected screen coordinates.
+        let player_world_pos = world
+            .active_scene()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == "ent_player")
+            .unwrap()
+            .transform
+            .position;
+        let screen_pt = world.camera.world_to_screen(player_world_pos);
+        let picked = editor.pick_entity_at_screen(&mut world, screen_pt[0], screen_pt[1]);
+        assert_eq!(picked.as_deref(), Some("ent_player"));
+
+        // Drag with 16px grid snap and commit as one undo step.
+        editor.grid_snap_px = 16.0;
+        assert!(editor.drag_selected_screen(&mut world, 25.0, -18.0));
+        editor.commit_drag();
+        let moved_pos = world
+            .active_scene()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == "ent_player")
+            .unwrap()
+            .transform
+            .position;
+        assert_eq!(moved_pos[0] % 16.0, 0.0);
+        assert_eq!(moved_pos[1] % 16.0, 0.0);
+        assert!(editor.history.can_undo());
+
+        // Undo restores original position; Redo reapplies snapped position.
+        assert!(editor.undo(&mut world));
+        let undone_pos = world
+            .active_scene()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == "ent_player")
+            .unwrap()
+            .transform
+            .position;
+        assert!((undone_pos[0] - player_world_pos[0]).abs() < 1e-4);
+        assert!(editor.redo(&mut world));
+
+        // Create, patch, duplicate, and delete an entity.
+        let new_id = editor
+            .create_entity(&mut world, "Coin", [300.0, 200.0], None)
+            .expect("create entity");
+        editor
+            .update_entity(
+                &mut world,
+                &new_id,
+                EntityPatch {
+                    rotation_deg: Some(45.0),
+                    physics_body_type: Some(BodyType::Static),
+                    ..Default::default()
+                },
+            )
+            .expect("patch entity");
+        let dup_id = editor
+            .duplicate_entity(&mut world, &new_id)
+            .expect("duplicate entity");
+        assert!(editor.delete_entity(&mut world, &dup_id));
+
+        // Enter Play mode: physics moves dynamic player; Exit Play mode restores authored snapshot.
+        let authored_y = world
+            .active_scene()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == "ent_player")
+            .unwrap()
+            .transform
+            .position[1];
+        assert!(editor.enter_play_mode(&mut world));
+        assert!(world.play_mode);
+        assert!(world.step(0.1) > 0);
+        let falling_y = world
+            .active_scene()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == "ent_player")
+            .unwrap()
+            .transform
+            .position[1];
+        assert!(
+            falling_y < authored_y,
+            "dynamic player should fall in Play mode"
+        );
+
+        assert!(editor.exit_play_mode(&mut world));
+        assert!(!world.play_mode);
+        let restored_y = world
+            .active_scene()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == "ent_player")
+            .unwrap()
+            .transform
+            .position[1];
+        assert!((restored_y - authored_y).abs() < 1e-4);
+
+        // Export authored project bytes and re-validate cleanly.
+        let exported = editor
+            .export_project_bytes(&mut world)
+            .expect("export .rge bytes");
+        let reloaded = RgeArchive::read_and_validate(
+            std::io::Cursor::new(&exported),
+            exported.len() as u64,
+            &ArchiveLimits::default(),
+        )
+        .expect("exported .rge should pass validation");
+        assert_eq!(reloaded.project.name, "Starter Platformer");
     }
 }

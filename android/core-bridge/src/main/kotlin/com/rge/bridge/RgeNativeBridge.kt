@@ -55,6 +55,78 @@ object RgeNativeBridge {
     external fun nativeSetPointerScreen(handle: Long, screenX: Float, screenY: Float)
 
     @JvmStatic
+    external fun nativeSetPlayMode(handle: Long, playing: Boolean): Boolean
+
+    @JvmStatic
+    external fun nativePickEntityAtScreen(handle: Long, screenX: Float, screenY: Float): String
+
+    @JvmStatic
+    external fun nativeSelectEntity(handle: Long, entityId: String)
+
+    @JvmStatic
+    external fun nativeDragSelectedEntity(handle: Long, dxPx: Float, dyPx: Float): Boolean
+
+    @JvmStatic
+    external fun nativeCommitEntityDrag(handle: Long)
+
+    @JvmStatic
+    external fun nativeSetGridSnap(handle: Long, gridPx: Float)
+
+    @JvmStatic
+    external fun nativeCreateEntity(
+        handle: Long,
+        name: String,
+        worldX: Float,
+        worldY: Float,
+        spriteAsset: String,
+    ): String
+
+    @JvmStatic
+    external fun nativeDuplicateEntity(handle: Long, entityId: String): String
+
+    @JvmStatic
+    external fun nativeDeleteEntity(handle: Long, entityId: String): Boolean
+
+    @JvmStatic
+    external fun nativeUpdateEntityJson(
+        handle: Long,
+        entityId: String,
+        patchJson: String,
+    ): String
+
+    @JvmStatic
+    external fun nativeUndo(handle: Long): Boolean
+
+    @JvmStatic
+    external fun nativeRedo(handle: Long): Boolean
+
+    @JvmStatic
+    external fun nativeGetEditorStateJson(handle: Long): String
+
+    @JvmStatic
+    external fun nativeGetEntityDetailJson(handle: Long, entityId: String): String
+
+    @JvmStatic
+    external fun nativeGetProjectAssetsJson(handle: Long): String
+
+    @JvmStatic
+    external fun nativeImportAssetBytes(
+        handle: Long,
+        path: String,
+        bytes: ByteArray,
+    ): String
+
+    @JvmStatic
+    external fun nativeUpdateScriptSource(
+        handle: Long,
+        path: String,
+        source: String,
+    ): String
+
+    @JvmStatic
+    external fun nativeExportProjectBytes(handle: Long): ByteArray?
+
+    @JvmStatic
     external fun nativeGetScriptLogsJson(handle: Long): String
 
     @JvmStatic
@@ -124,6 +196,116 @@ class RgeEngineController : AutoCloseable {
     fun setPointerScreen(screenX: Float, screenY: Float) {
         val h = handle
         if (h != 0L) RgeNativeBridge.nativeSetPointerScreen(h, screenX, screenY)
+    }
+
+    fun setPlayMode(playing: Boolean): Boolean {
+        val h = handle
+        if (h == 0L) return false
+        return RgeNativeBridge.nativeSetPlayMode(h, playing)
+    }
+
+    fun pickEntityAtScreen(screenX: Float, screenY: Float): String {
+        val h = handle
+        if (h == 0L) return ""
+        return RgeNativeBridge.nativePickEntityAtScreen(h, screenX, screenY)
+    }
+
+    fun selectEntity(entityId: String) {
+        val h = handle
+        if (h != 0L) RgeNativeBridge.nativeSelectEntity(h, entityId)
+    }
+
+    fun dragSelectedEntity(dxPx: Float, dyPx: Float): Boolean {
+        val h = handle
+        if (h == 0L) return false
+        return RgeNativeBridge.nativeDragSelectedEntity(h, dxPx, dyPx)
+    }
+
+    fun commitEntityDrag() {
+        val h = handle
+        if (h != 0L) RgeNativeBridge.nativeCommitEntityDrag(h)
+    }
+
+    fun setGridSnap(gridPx: Float) {
+        val h = handle
+        if (h != 0L) RgeNativeBridge.nativeSetGridSnap(h, gridPx)
+    }
+
+    fun createEntity(
+        name: String,
+        worldX: Float,
+        worldY: Float,
+        spriteAsset: String = "",
+    ): String {
+        val h = handle
+        if (h == 0L) return ""
+        return RgeNativeBridge.nativeCreateEntity(h, name, worldX, worldY, spriteAsset)
+    }
+
+    fun duplicateEntity(entityId: String): String {
+        val h = handle
+        if (h == 0L) return ""
+        return RgeNativeBridge.nativeDuplicateEntity(h, entityId)
+    }
+
+    fun deleteEntity(entityId: String): Boolean {
+        val h = handle
+        if (h == 0L) return false
+        return RgeNativeBridge.nativeDeleteEntity(h, entityId)
+    }
+
+    fun updateEntityJson(entityId: String, patchJson: String): String {
+        val h = handle
+        if (h == 0L) return """{"ok":false,"error":"engine closed"}"""
+        return RgeNativeBridge.nativeUpdateEntityJson(h, entityId, patchJson)
+    }
+
+    fun undo(): Boolean {
+        val h = handle
+        if (h == 0L) return false
+        return RgeNativeBridge.nativeUndo(h)
+    }
+
+    fun redo(): Boolean {
+        val h = handle
+        if (h == 0L) return false
+        return RgeNativeBridge.nativeRedo(h)
+    }
+
+    fun getEditorStateJson(): String {
+        val h = handle
+        if (h == 0L) return "{}"
+        return RgeNativeBridge.nativeGetEditorStateJson(h)
+    }
+
+    fun getEntityDetailJson(entityId: String): String {
+        val h = handle
+        if (h == 0L) return "null"
+        return RgeNativeBridge.nativeGetEntityDetailJson(h, entityId)
+    }
+
+    fun getProjectAssetsJson(): String {
+        val h = handle
+        if (h == 0L) return """{"assets":[],"scripts":[],"scenes":[]}"""
+        return RgeNativeBridge.nativeGetProjectAssetsJson(h)
+    }
+
+    fun importAssetBytes(path: String, bytes: ByteArray): String {
+        val h = handle
+        if (h == 0L) return """{"ok":false,"error":"engine closed"}"""
+        return RgeNativeBridge.nativeImportAssetBytes(h, path, bytes)
+    }
+
+    fun updateScriptSource(path: String, source: String): String {
+        val h = handle
+        if (h == 0L) return """{"ok":false,"error":"engine closed"}"""
+        return RgeNativeBridge.nativeUpdateScriptSource(h, path, source)
+    }
+
+    fun exportProjectBytes(): ByteArray? {
+        val h = handle
+        if (h == 0L) return null
+        return RgeNativeBridge.nativeExportProjectBytes(h)
     }
 
     fun getScriptLogsJson(): String {

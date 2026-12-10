@@ -437,21 +437,28 @@ impl RgeArchive {
         Ok(rge_project)
     }
 
-    /// Validates, recomputes all SHA-256 digests, and atomically writes a `.rge` archive.
-    /// When overwriting an existing file, writes a sibling `.bak` backup before renaming.
-    pub fn save_atomic(
-        project: &mut RgeProject,
-        dest: impl AsRef<Path>,
-    ) -> Result<(), FormatError> {
-        let dest = dest.as_ref();
-
-        // Validate project invariants before touching the filesystem.
+    /// Validates, recomputes all SHA-256 digests, and serializes a `.rge` archive into memory.
+    pub fn write_to_bytes(project: &mut RgeProject) -> Result<Vec<u8>, FormatError> {
+        // Validate project invariants before serializing.
         let report = validate_project(project);
         if !report.is_ok() {
             return Err(FormatError::ValidationFailed(report));
         }
 
-        // Collect all deterministic non-manifest payloads and compute SHA-256 digests.
+        let (manifest_bytes, payloads) = Self::collect_archive_payloads(project)?;
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            Self::write_zip_entries(&mut zip, &manifest_bytes, &payloads)?;
+            zip.finish()?;
+        }
+        Ok(cursor.into_inner())
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn collect_archive_payloads(
+        project: &mut RgeProject,
+    ) -> Result<(Vec<u8>, BTreeMap<String, Vec<u8>>), FormatError> {
         let mut payloads: BTreeMap<String, Vec<u8>> = BTreeMap::new();
 
         let project_bytes =
@@ -502,6 +509,52 @@ impl RgeArchive {
                 source,
             })?;
 
+        Ok((manifest_bytes, payloads))
+    }
+
+    fn write_zip_entries<W: Write + Seek>(
+        zip: &mut ZipWriter<W>,
+        manifest_bytes: &[u8],
+        payloads: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), FormatError> {
+        let deflate_opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .unix_permissions(0o644);
+        let stored_opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .unix_permissions(0o644);
+
+        zip.start_file("manifest.json", deflate_opts)?;
+        zip.write_all(manifest_bytes)?;
+
+        for (path, bytes) in payloads {
+            let opts = if is_stored_media(path) {
+                stored_opts
+            } else {
+                deflate_opts
+            };
+            zip.start_file(path, opts)?;
+            zip.write_all(bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Validates, recomputes all SHA-256 digests, and atomically writes a `.rge` archive.
+    /// When overwriting an existing file, writes a sibling `.bak` backup before renaming.
+    pub fn save_atomic(
+        project: &mut RgeProject,
+        dest: impl AsRef<Path>,
+    ) -> Result<(), FormatError> {
+        let dest = dest.as_ref();
+
+        // Validate project invariants before touching the filesystem.
+        let report = validate_project(project);
+        if !report.is_ok() {
+            return Err(FormatError::ValidationFailed(report));
+        }
+
+        let (manifest_bytes, payloads) = Self::collect_archive_payloads(project)?;
+
         // Prepare sibling temp path for atomic rename
         let parent = dest.parent().unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent)?;
@@ -515,27 +568,7 @@ impl RgeArchive {
         {
             let tmp_file = File::create(&tmp_path)?;
             let mut zip = ZipWriter::new(tmp_file);
-
-            let deflate_opts = SimpleFileOptions::default()
-                .compression_method(CompressionMethod::Deflated)
-                .unix_permissions(0o644);
-            let stored_opts = SimpleFileOptions::default()
-                .compression_method(CompressionMethod::Stored)
-                .unix_permissions(0o644);
-
-            zip.start_file("manifest.json", deflate_opts)?;
-            zip.write_all(&manifest_bytes)?;
-
-            for (path, bytes) in &payloads {
-                let opts = if is_stored_media(path) {
-                    stored_opts
-                } else {
-                    deflate_opts
-                };
-                zip.start_file(path, opts)?;
-                zip.write_all(bytes)?;
-            }
-
+            Self::write_zip_entries(&mut zip, &manifest_bytes, &payloads)?;
             let finished_file = zip.finish()?;
             finished_file.sync_all()?;
         }

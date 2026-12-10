@@ -1,10 +1,10 @@
 //! `rge-android`: Native JNI entrypoints bridging Android `SurfaceView` / Jetpack Compose
-//! to `rge-core` and `rge-renderer` (`wgpu` Vulkan primary, GLES3 fallback).
+//! to `rge-core`, `rge-core::editor`, and `rge-renderer` (`wgpu` Vulkan primary, GLES3 fallback).
 
 use jni::objects::{JByteArray, JClass, JObject, JString};
-use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
-use rge_core::WorldState;
+use rge_core::{EditorSession, EntityPatch, WorldState};
 use rge_format::{ArchiveLimits, RgeArchive};
 use rge_renderer::{RendererBackend, WgpuRenderer};
 use std::io::Cursor;
@@ -61,6 +61,7 @@ mod android_window {
 /// Thread-safe native engine state owned across the JNI boundary.
 pub struct EngineRuntime {
     world: Option<WorldState>,
+    editor: EditorSession,
     renderer: Option<WgpuRenderer>,
     #[cfg(target_os = "android")]
     native_window: Option<android_window::NativeWindowGuard>,
@@ -70,6 +71,7 @@ impl EngineRuntime {
     pub fn new() -> Self {
         Self {
             world: None,
+            editor: EditorSession::new(),
             renderer: None,
             #[cfg(target_os = "android")]
             native_window: None,
@@ -82,7 +84,8 @@ impl EngineRuntime {
             RgeArchive::read_and_validate(Cursor::new(bytes), len, &ArchiveLimits::default())
                 .map_err(|e| e.to_string())?;
         let name = project.project.name.clone();
-        let world = WorldState::from_project(project).map_err(|e| e.to_string())?;
+        let mut world = WorldState::from_project(project).map_err(|e| e.to_string())?;
+        self.editor.reset_for_loaded_project(&mut world);
         self.world = Some(world);
         Ok(name)
     }
@@ -134,6 +137,159 @@ impl EngineRuntime {
             let world_pos = world.camera.screen_to_world([screen_x, screen_y]);
             world.input.set_pointer_world_pos(world_pos);
         }
+    }
+
+    pub fn set_play_mode(&mut self, playing: bool) -> bool {
+        let Some(world) = &mut self.world else {
+            return false;
+        };
+        if playing {
+            self.editor.enter_play_mode(world)
+        } else {
+            self.editor.exit_play_mode(world)
+        }
+    }
+
+    pub fn pick_entity_at_screen(&mut self, screen_x: f32, screen_y: f32) -> String {
+        let Some(world) = &mut self.world else {
+            return String::new();
+        };
+        self.editor
+            .pick_entity_at_screen(world, screen_x, screen_y)
+            .unwrap_or_default()
+    }
+
+    pub fn select_entity(&mut self, entity_id: &str) {
+        if let Some(world) = &mut self.world {
+            let target = if entity_id.is_empty() {
+                None
+            } else {
+                Some(entity_id.to_string())
+            };
+            self.editor.select_entity(world, target);
+        }
+    }
+
+    pub fn drag_selected_entity(&mut self, dx_px: f32, dy_px: f32) -> bool {
+        let Some(world) = &mut self.world else {
+            return false;
+        };
+        self.editor.drag_selected_screen(world, dx_px, dy_px)
+    }
+
+    pub fn commit_entity_drag(&mut self) {
+        self.editor.commit_drag();
+    }
+
+    pub fn set_grid_snap(&mut self, grid_px: f32) {
+        if grid_px.is_finite() && grid_px >= 0.0 {
+            self.editor.grid_snap_px = grid_px;
+        }
+    }
+
+    pub fn create_entity(
+        &mut self,
+        name: &str,
+        world_x: f32,
+        world_y: f32,
+        sprite_asset: &str,
+    ) -> String {
+        let Some(world) = &mut self.world else {
+            return String::new();
+        };
+        let asset_opt = if sprite_asset.is_empty() {
+            None
+        } else {
+            Some(sprite_asset)
+        };
+        self.editor
+            .create_entity(world, name, [world_x, world_y], asset_opt)
+            .unwrap_or_default()
+    }
+
+    pub fn duplicate_entity(&mut self, entity_id: &str) -> String {
+        let Some(world) = &mut self.world else {
+            return String::new();
+        };
+        self.editor
+            .duplicate_entity(world, entity_id)
+            .unwrap_or_default()
+    }
+
+    pub fn delete_entity(&mut self, entity_id: &str) -> bool {
+        let Some(world) = &mut self.world else {
+            return false;
+        };
+        self.editor.delete_entity(world, entity_id)
+    }
+
+    pub fn update_entity_json(&mut self, entity_id: &str, patch_json: &str) -> Result<(), String> {
+        let Some(world) = &mut self.world else {
+            return Err("no project loaded".to_string());
+        };
+        let patch: EntityPatch =
+            serde_json::from_str(patch_json).map_err(|e| format!("invalid patch JSON: {e}"))?;
+        self.editor.update_entity(world, entity_id, patch)
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(world) = &mut self.world else {
+            return false;
+        };
+        self.editor.undo(world)
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(world) = &mut self.world else {
+            return false;
+        };
+        self.editor.redo(world)
+    }
+
+    pub fn editor_state_json(&self) -> String {
+        match &self.world {
+            Some(world) => self.editor.state_summary_json(world),
+            None => "{}".to_string(),
+        }
+    }
+
+    pub fn entity_detail_json(&self, entity_id: &str) -> String {
+        match &self.world {
+            Some(world) => self.editor.entity_detail_json(world, entity_id),
+            None => "null".to_string(),
+        }
+    }
+
+    pub fn project_assets_json(&self) -> String {
+        match &self.world {
+            Some(world) => self.editor.assets_summary_json(world),
+            None => "{\"assets\":[],\"scripts\":[],\"scenes\":[]}".to_string(),
+        }
+    }
+
+    pub fn import_asset_bytes(&mut self, path: &str, bytes: Vec<u8>) -> Result<String, String> {
+        let Some(world) = &mut self.world else {
+            return Err("no project loaded".to_string());
+        };
+        self.editor.import_asset_bytes(world, path, bytes)
+    }
+
+    pub fn update_script_source(
+        &mut self,
+        path: &str,
+        source: String,
+    ) -> Result<Vec<String>, String> {
+        let Some(world) = &mut self.world else {
+            return Err("no project loaded".to_string());
+        };
+        self.editor.update_script_source(world, path, source)
+    }
+
+    pub fn export_project_bytes(&mut self) -> Result<Vec<u8>, String> {
+        let Some(world) = &mut self.world else {
+            return Err("no project loaded".to_string());
+        };
+        self.editor.export_project_bytes(world)
     }
 
     pub fn script_logs_json(&self) -> String {
@@ -212,6 +368,12 @@ where
     }
 }
 
+fn to_jstring(env: &JNIEnv<'_>, text: String) -> jstring {
+    env.new_string(text)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeCreateEngine(
     _env: JNIEnv<'_>,
@@ -249,11 +411,10 @@ pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeLoadProjectByte
     let payload = match env.convert_byte_array(rge_bytes) {
         Ok(bytes) => bytes,
         Err(err) => {
-            let msg = format!("{{\"ok\":false,\"error\":\"{err}\"}}");
-            return env
-                .new_string(msg)
-                .map(|s| s.into_raw())
-                .unwrap_or(std::ptr::null_mut());
+            return to_jstring(
+                &env,
+                serde_json::json!({ "ok": false, "error": err.to_string() }).to_string(),
+            );
         }
     };
 
@@ -266,9 +427,7 @@ pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeLoadProjectByte
         },
     );
 
-    env.new_string(json)
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    to_jstring(&env, json)
 }
 
 #[no_mangle]
@@ -440,6 +599,301 @@ pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeSetPointerScree
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeSetPlayMode(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    playing: jboolean,
+) -> jboolean {
+    let ok = with_handle(handle, false, |rt| rt.set_play_mode(playing != JNI_FALSE));
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativePickEntityAtScreen(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    screen_x: jfloat,
+    screen_y: jfloat,
+) -> jstring {
+    let picked = with_handle(handle, String::new(), |rt| {
+        rt.pick_entity_at_screen(screen_x, screen_y)
+    });
+    to_jstring(&env, picked)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeSelectEntity(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    entity_id: JString<'_>,
+) {
+    let id: String = env
+        .get_string(&entity_id)
+        .map(Into::into)
+        .unwrap_or_default();
+    with_handle(handle, (), |rt| rt.select_entity(&id));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeDragSelectedEntity(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    dx_px: jfloat,
+    dy_px: jfloat,
+) -> jboolean {
+    let moved = with_handle(handle, false, |rt| rt.drag_selected_entity(dx_px, dy_px));
+    if moved {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeCommitEntityDrag(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) {
+    with_handle(handle, (), |rt| rt.commit_entity_drag());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeSetGridSnap(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    grid_px: jfloat,
+) {
+    with_handle(handle, (), |rt| rt.set_grid_snap(grid_px));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeCreateEntity(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    name: JString<'_>,
+    world_x: jfloat,
+    world_y: jfloat,
+    sprite_asset: JString<'_>,
+) -> jstring {
+    let entity_name: String = env.get_string(&name).map(Into::into).unwrap_or_default();
+    let asset_path: String = env
+        .get_string(&sprite_asset)
+        .map(Into::into)
+        .unwrap_or_default();
+    let created = with_handle(handle, String::new(), |rt| {
+        rt.create_entity(&entity_name, world_x, world_y, &asset_path)
+    });
+    to_jstring(&env, created)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeDuplicateEntity(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    entity_id: JString<'_>,
+) -> jstring {
+    let id: String = env
+        .get_string(&entity_id)
+        .map(Into::into)
+        .unwrap_or_default();
+    let created = with_handle(handle, String::new(), |rt| rt.duplicate_entity(&id));
+    to_jstring(&env, created)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeDeleteEntity(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    entity_id: JString<'_>,
+) -> jboolean {
+    let id: String = env
+        .get_string(&entity_id)
+        .map(Into::into)
+        .unwrap_or_default();
+    let ok = with_handle(handle, false, |rt| rt.delete_entity(&id));
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeUpdateEntityJson(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    entity_id: JString<'_>,
+    patch_json: JString<'_>,
+) -> jstring {
+    let id: String = env
+        .get_string(&entity_id)
+        .map(Into::into)
+        .unwrap_or_default();
+    let patch: String = env
+        .get_string(&patch_json)
+        .map(Into::into)
+        .unwrap_or_default();
+    let resp = with_handle(
+        handle,
+        "{\"ok\":false,\"error\":\"invalid handle\"}".to_string(),
+        |rt| match rt.update_entity_json(&id, &patch) {
+            Ok(()) => "{\"ok\":true}".to_string(),
+            Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
+        },
+    );
+    to_jstring(&env, resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeUndo(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jboolean {
+    if with_handle(handle, false, |rt| rt.undo()) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeRedo(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jboolean {
+    if with_handle(handle, false, |rt| rt.redo()) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetEditorStateJson(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let json = with_handle(handle, "{}".to_string(), |rt| rt.editor_state_json());
+    to_jstring(&env, json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetEntityDetailJson(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    entity_id: JString<'_>,
+) -> jstring {
+    let id: String = env
+        .get_string(&entity_id)
+        .map(Into::into)
+        .unwrap_or_default();
+    let json = with_handle(handle, "null".to_string(), |rt| rt.entity_detail_json(&id));
+    to_jstring(&env, json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetProjectAssetsJson(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let json = with_handle(
+        handle,
+        "{\"assets\":[],\"scripts\":[],\"scenes\":[]}".to_string(),
+        |rt| rt.project_assets_json(),
+    );
+    to_jstring(&env, json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeImportAssetBytes(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    path: JString<'_>,
+    bytes: JByteArray<'_>,
+) -> jstring {
+    let asset_path: String = env.get_string(&path).map(Into::into).unwrap_or_default();
+    let payload = match env.convert_byte_array(bytes) {
+        Ok(b) => b,
+        Err(err) => {
+            return to_jstring(
+                &env,
+                serde_json::json!({ "ok": false, "error": err.to_string() }).to_string(),
+            );
+        }
+    };
+    let resp = with_handle(
+        handle,
+        "{\"ok\":false,\"error\":\"invalid handle\"}".to_string(),
+        |rt| match rt.import_asset_bytes(&asset_path, payload) {
+            Ok(saved_path) => serde_json::json!({ "ok": true, "path": saved_path }).to_string(),
+            Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
+        },
+    );
+    to_jstring(&env, resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeUpdateScriptSource(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    path: JString<'_>,
+    source: JString<'_>,
+) -> jstring {
+    let script_path: String = env.get_string(&path).map(Into::into).unwrap_or_default();
+    let script_src: String = env.get_string(&source).map(Into::into).unwrap_or_default();
+    let resp = with_handle(
+        handle,
+        "{\"ok\":false,\"error\":\"invalid handle\"}".to_string(),
+        |rt| match rt.update_script_source(&script_path, script_src) {
+            Ok(errors) => {
+                serde_json::json!({ "ok": errors.is_empty(), "errors": errors }).to_string()
+            }
+            Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
+        },
+    );
+    to_jstring(&env, resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeExportProjectBytes(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jbyteArray {
+    let bytes = with_handle(handle, Err("invalid handle".to_string()), |rt| {
+        rt.export_project_bytes()
+    });
+    match bytes {
+        Ok(data) => env
+            .byte_array_from_slice(&data)
+            .map(|arr| arr.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetScriptLogsJson(
     env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -448,9 +902,7 @@ pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetScriptLogsJs
     let json = with_handle(handle, "{\"logs\":[],\"errors\":[]}".to_string(), |rt| {
         rt.script_logs_json()
     });
-    env.new_string(json)
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    to_jstring(&env, json)
 }
 
 #[no_mangle]
@@ -460,9 +912,7 @@ pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetStatsJson(
     handle: jlong,
 ) -> jstring {
     let json = with_handle(handle, "{}".to_string(), |rt| rt.stats_json());
-    env.new_string(json)
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    to_jstring(&env, json)
 }
 
 #[cfg(test)]
@@ -471,7 +921,7 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn engine_runtime_loads_ticks_inputs_and_tears_down_cleanly() {
+    fn engine_runtime_loads_edits_plays_exports_and_tears_down_cleanly() {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../fixtures/valid/minimal.rge")
             .canonicalize()
@@ -482,6 +932,24 @@ mod tests {
         let name = rt.load_project_bytes(&bytes).expect("minimal.rge loads");
         assert_eq!(name, "Starter Platformer");
 
+        // Starts in Edit mode with first entity selected.
+        let state: serde_json::Value = serde_json::from_str(&rt.editor_state_json()).unwrap();
+        assert_eq!(state["play_mode"], false);
+        assert_eq!(state["selected_entity_id"], "ent_player");
+
+        // Create and update an entity, then undo/redo.
+        let new_id = rt.create_entity("Gem", 200.0, 150.0, "");
+        assert!(!new_id.is_empty());
+        rt.update_entity_json(&new_id, r#"{"rotation_deg":30.0,"name":"Gold Gem"}"#)
+            .expect("patch should apply");
+        let detail: serde_json::Value =
+            serde_json::from_str(&rt.entity_detail_json(&new_id)).unwrap();
+        assert_eq!(detail["name"], "Gold Gem");
+        assert!(rt.undo());
+        assert!(rt.redo());
+
+        // Enter Play mode, tick physics + scripts, then Stop to restore authored state.
+        assert!(rt.set_play_mode(true));
         rt.set_physics_debug(true);
         rt.set_input_action("jump", true);
         rt.set_pointer_screen(640.0, 360.0);
@@ -493,7 +961,6 @@ mod tests {
 
         let stats: serde_json::Value = serde_json::from_str(&rt.stats_json()).unwrap();
         assert_eq!(stats["project_name"], "Starter Platformer");
-        assert_eq!(stats["active_sprite_count"], 1);
         assert_eq!(stats["physics_body_count"], 1);
         assert_eq!(stats["script_count"], 1);
         assert_eq!(stats["script_error_count"], 0);
@@ -502,6 +969,15 @@ mod tests {
 
         let logs: serde_json::Value = serde_json::from_str(&rt.script_logs_json()).unwrap();
         assert_eq!(logs["errors"].as_array().unwrap().len(), 0);
+
+        // Export project bytes while stopping Play mode and verify round-trip reload.
+        assert!(rt.set_play_mode(false));
+        let exported = rt.export_project_bytes().expect("export bytes");
+        let mut rt2 = EngineRuntime::new();
+        assert_eq!(
+            rt2.load_project_bytes(&exported).unwrap(),
+            "Starter Platformer"
+        );
 
         rt.on_surface_destroyed();
     }

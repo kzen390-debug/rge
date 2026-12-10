@@ -59,6 +59,8 @@ pub struct WorldState {
     pub last_physics_events: Vec<PhysicsEvent>,
     pub script_logs: Vec<String>,
     pub show_physics_debug: bool,
+    pub play_mode: bool,
+    pub selected_entity_id: Option<String>,
     pub tick_count: u64,
     pub elapsed_secs: f64,
     scripts_started: bool,
@@ -116,6 +118,8 @@ impl WorldState {
             last_physics_events: Vec::new(),
             script_logs: Vec::new(),
             show_physics_debug: false,
+            play_mode: true,
+            selected_entity_id: None,
             tick_count: 0,
             elapsed_secs: 0.0,
             scripts_started: false,
@@ -155,7 +159,7 @@ impl WorldState {
     /// Advances scripts, fixed-timestep Rapier2D physics, collision hooks, and scene transitions.
     /// Returns the number of fixed ticks executed.
     pub fn step(&mut self, dt_secs: f32) -> u32 {
-        if !dt_secs.is_finite() || dt_secs <= 0.0 {
+        if !self.play_mode || !dt_secs.is_finite() || dt_secs <= 0.0 {
             return 0;
         }
         // Clamp frame delta to 100ms to avoid spiral-of-death stalls after backgrounding.

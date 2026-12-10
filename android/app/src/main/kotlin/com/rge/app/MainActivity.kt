@@ -1,28 +1,32 @@
 package com.rge.app
 
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -32,113 +36,218 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.rge.app.editor.EditorBottomDrawer
+import com.rge.app.editor.EditorStateHolder
+import com.rge.app.editor.EditorTool
+import com.rge.app.editor.EditorToolRail
+import com.rge.app.editor.EditorTopBar
 import com.rge.bridge.RgeEngineController
 import com.rge.bridge.RgeViewport
-import org.json.JSONObject
+import com.rge.bridge.ViewportInteractionMode
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
+    private var activeEditor: EditorStateHolder? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    RgeViewportShell()
+                    RgeVisualEditorScreen(
+                        onEditorReady = { activeEditor = it },
+                    )
                 }
             }
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        activeEditor?.saveAutosaveNow()
     }
 }
 
 @Composable
-private fun RgeViewportShell() {
+private fun RgeVisualEditorScreen(
+    onEditorReady: (EditorStateHolder) -> Unit,
+) {
     val context = LocalContext.current
-    val controller = remember {
-        RgeEngineController().apply {
-            val bytes = context.assets.open("minimal.rge").use { it.readBytes() }
-            loadProjectBytes(bytes)
-        }
-    }
+    val controller = remember { RgeEngineController() }
+    val editor = remember(controller) { EditorStateHolder(context.applicationContext, controller) }
 
-    DisposableEffect(controller) {
+    DisposableEffect(editor) {
+        onEditorReady(editor)
         onDispose {
+            editor.saveAutosaveNow()
             controller.close()
         }
     }
 
-    var fps by remember { mutableIntStateOf(0) }
-    var backend by remember { mutableStateOf("Initializing") }
-    var spriteCount by remember { mutableIntStateOf(0) }
-    var bodyCount by remember { mutableIntStateOf(0) }
-    var scriptCount by remember { mutableIntStateOf(0) }
-    var projectName by remember { mutableStateOf("RGE") }
-    var showColliders by remember { mutableStateOf(false) }
-    var showVirtualPad by remember { mutableStateOf(true) }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        RgeViewport(
-            controller = controller,
-            modifier = Modifier.fillMaxSize(),
-            onStatsUpdated = { currentFps, statsJson ->
-                fps = currentFps
-                runCatching {
-                    val obj = JSONObject(statsJson)
-                    backend = obj.optString("backend", backend)
-                    spriteCount = obj.optInt("active_sprite_count", spriteCount)
-                    bodyCount = obj.optInt("physics_body_count", bodyCount)
-                    scriptCount = obj.optInt("script_count", scriptCount)
-                    projectName = obj.optString("project_name", projectName)
-                }
-            },
-        )
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(16.dp)
-                .background(Color(0xAA0F172A), RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "$projectName  •  $backend  •  $fps FPS  •  $spriteCount sprites  •  $bodyCount bodies  •  $scriptCount scripts",
-                color = Color.White,
-                style = MaterialTheme.typography.labelLarge,
-            )
-            OutlinedButton(onClick = {
-                showColliders = !showColliders
-                controller.setPhysicsDebug(showColliders)
-            }) {
-                Text(if (showColliders) "Colliders: ON" else "Colliders: OFF")
-            }
-            OutlinedButton(onClick = { showVirtualPad = !showVirtualPad }) {
-                Text(if (showVirtualPad) "Pad: ON" else "Pad: OFF")
-            }
-            Button(onClick = { controller.resetCamera() }) {
-                Text("Reset View")
-            }
+    // Debounced atomic autosave 3 seconds after any edit mutation.
+    LaunchedEffect(editor.autosaveCounter) {
+        if (editor.autosaveCounter > 0) {
+            delay(3_000L)
+            editor.saveAutosaveNow()
         }
+    }
 
-        if (showVirtualPad) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(24.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                VirtualPadButton(label = "◀", action = "move_left", controller = controller)
-                VirtualPadButton(label = "▶", action = "move_right", controller = controller)
-            }
+    // Auto-dismiss transient status banners.
+    LaunchedEffect(editor.statusBanner) {
+        if (editor.statusBanner != null) {
+            delay(2_500L)
+            editor.clearStatusBanner()
+        }
+    }
 
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(24.dp),
-            ) {
-                VirtualPadButton(label = "JUMP", action = "jump", controller = controller)
+    // SAF launcher: Open .rge archive
+    val openProjectLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes != null) {
+                val label = resolveDisplayName(context, uri) ?: "project.rge"
+                editor.loadProjectFromBytes(bytes, label)
             }
         }
     }
+
+    // SAF launcher: Export .rge archive
+    val exportProjectLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val bytes = editor.exportProjectBytes()
+            if (bytes != null) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                }
+            }
+        }
+    }
+
+    // SAF launcher: Import PNG/WAV asset into current project
+    val importAssetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes != null) {
+                val rawName = (resolveDisplayName(context, uri) ?: "imported.png")
+                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val targetPath = if (rawName.lowercase().endsWith(".wav")) {
+                    "assets/audio/$rawName"
+                } else {
+                    "assets/sprites/$rawName"
+                }
+                editor.importAsset(targetPath, bytes)
+            }
+        }
+    }
+
+    val snap = editor.snapshot
+    val viewportMode = when {
+        snap.playMode -> ViewportInteractionMode.PLAY_MODE
+        editor.activeTool == EditorTool.PAN_ZOOM -> ViewportInteractionMode.PAN_AND_ZOOM
+        else -> ViewportInteractionMode.SELECT_AND_MOVE
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        EditorTopBar(
+            editor = editor,
+            onOpenProject = { openProjectLauncher.launch(arrayOf("*/*")) },
+            onExportProject = {
+                val safeName = snap.projectName
+                    .lowercase()
+                    .replace(Regex("[^a-z0-9_-]"), "_")
+                    .ifEmpty { "project" }
+                exportProjectLauncher.launch("$safeName.rge")
+            },
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            RgeViewport(
+                controller = controller,
+                modifier = Modifier.fillMaxSize(),
+                interactionMode = viewportMode,
+                onStatsUpdated = { currentFps, statsJson ->
+                    editor.onFrameStats(currentFps, statsJson)
+                },
+                onEditorChanged = {
+                    editor.refreshAll()
+                },
+            )
+
+            if (!snap.playMode) {
+                EditorToolRail(
+                    editor = editor,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp),
+                )
+            }
+
+            editor.statusBanner?.let { banner ->
+                Text(
+                    text = banner,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp)
+                        .background(Color(0xDD0284C7), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+
+            if (snap.playMode && editor.showVirtualPad) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    VirtualPadButton(label = "◀", action = "move_left", controller = controller)
+                    VirtualPadButton(label = "▶", action = "move_right", controller = controller)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(24.dp),
+                ) {
+                    VirtualPadButton(label = "JUMP", action = "jump", controller = controller)
+                }
+            }
+        }
+
+        if (!snap.playMode) {
+            EditorBottomDrawer(
+                editor = editor,
+                onImportAsset = {
+                    importAssetLauncher.launch(arrayOf("image/png", "image/webp", "audio/wav", "audio/x-wav"))
+                },
+            )
+        }
+    }
+}
+
+private fun resolveDisplayName(context: android.content.Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+    }.getOrNull()
 }
 
 @Composable

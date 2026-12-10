@@ -1,0 +1,156 @@
+name: RGE Signed Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag label (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-benchmark:
+    name: Verify Schemas, Tests, Starters & Release Benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install jsonschema && python3 scripts/validate_schemas.py
+      - uses: dtolnay/rust-toolchain@1.87.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+      - run: cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+      - run: cargo test --manifest-path rust/Cargo.toml --workspace
+      - name: Validate & test all starter games
+        run: |
+          for starter in fixtures/starters/*.rge; do
+            cargo run --manifest-path rust/Cargo.toml -p rge-cli --release -- validate "${starter}"
+            cargo run --manifest-path rust/Cargo.toml -p rge-cli --release -- test "${starter}"
+          done
+      - name: Enforce 200-sprite / 100-body release performance budget
+        run: |
+          cargo run --manifest-path rust/Cargo.toml -p rge-cli --release -- bench --sprites 200 --bodies 100 --ticks 300 --strict
+
+  build-release-apk:
+    name: Build Signed arm64-v8a Release APK
+    needs: verify-and-benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.87.0 with Android arm64 target
+        uses: dtolnay/rust-toolchain@1.87.0
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build 16 KB-aligned arm64-v8a librge_android.so
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          NDK_HOME="${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}}"
+          if [ -z "${NDK_HOME}" ] || [ ! -d "${NDK_HOME}" ]; then
+            if [ -d "${SDK_ROOT}/ndk" ] && [ -n "$(ls -A "${SDK_ROOT}/ndk" 2>/dev/null)" ]; then
+              NDK_HOME="${SDK_ROOT}/ndk/$(ls -1 "${SDK_ROOT}/ndk" | sort -V | tail -n 1)"
+            else
+              (yes || true) | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+              NDK_HOME="${SDK_ROOT}/ndk/27.2.12479018"
+            fi
+          fi
+          export ANDROID_NDK_HOME="${NDK_HOME}"
+          export ANDROID_NDK_ROOT="${NDK_HOME}"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          mkdir -p android/core-bridge/src/main/jniLibs
+          (cd rust && cargo ndk -t arm64-v8a --platform 26 -o ../android/core-bridge/src/main/jniLibs build --release -p rge-android)
+          SO_PATH="android/core-bridge/src/main/jniLibs/arm64-v8a/librge_android.so"
+          readelf -l "${SO_PATH}" | awk '/LOAD/{found=1} found && /0x4000/{ok=1} END{exit ok ? 0 : 1}'
+
+      - name: Sync starter .rge assets into Android app
+        run: |
+          mkdir -p android/app/src/main/assets/starters
+          cp fixtures/valid/minimal.rge android/app/src/main/assets/minimal.rge
+          cp fixtures/starters/*.rge android/app/src/main/assets/starters/
+
+      - name: Set up JDK 17 & Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Decode Release Keystore (if configured)
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.RGE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${KEYSTORE_B64}" ]; then
+            echo "${KEYSTORE_B64}" | base64 --decode > "${RUNNER_TEMP}/rge-release.jks"
+            echo "RGE_KEYSTORE_PATH=${RUNNER_TEMP}/rge-release.jks" >> "$GITHUB_ENV"
+            echo "Release keystore decoded successfully."
+          else
+            echo "::warning::RGE_KEYSTORE_BASE64 secret not configured; assembling with debug signing fallback."
+          fi
+
+      - name: Run Android unit tests & assemble Release APK
+        working-directory: android
+        env:
+          RGE_KEYSTORE_PASSWORD: ${{ secrets.RGE_KEYSTORE_PASSWORD }}
+          RGE_KEY_ALIAS: ${{ secrets.RGE_KEY_ALIAS }}
+          RGE_KEY_PASSWORD: ${{ secrets.RGE_KEY_PASSWORD }}
+        run: |
+          gradle :core-ai:testDebugUnitTest :feature-ai-studio:testDebugUnitTest :app:assembleRelease --no-daemon
+
+      - name: Enforce <= 25 MB Release APK budget & compute SHA256SUMS
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          fi
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          SIZE_BYTES=$(stat -c%s "${APK_SRC}")
+          MAX_BYTES=$((25 * 1024 * 1024))
+          echo "Release APK size: ${SIZE_BYTES} bytes (budget <= ${MAX_BYTES} bytes)"
+          if [ "${SIZE_BYTES}" -gt "${MAX_BYTES}" ]; then
+            echo "::error::Release APK exceeds 25 MB budget!"
+            exit 1
+          fi
+          mkdir -p release-dist
+          cp "${APK_SRC}" "release-dist/rge-${TAG}-arm64-v8a.apk"
+          cp fixtures/starters/*.rge release-dist/
+          (cd release-dist && sha256sum * > SHA256SUMS.txt)
+          cat release-dist/SHA256SUMS.txt
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rge-release-dist
+          path: release-dist/*
+
+      - name: Publish GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-dist/*
+          generate_release_notes: true

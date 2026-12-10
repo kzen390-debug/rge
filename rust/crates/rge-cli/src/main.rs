@@ -1,20 +1,22 @@
 use clap::{Parser, Subcommand};
 use rge_format::{ArchiveLimits, FormatError, RgeArchive};
 use rge_testkit::{
-    compare_png_bytes, generate_diff_heatmap_png, run_project_suite, RunStatus, TestRunConfig,
-    VisualDiffResult, VisualDiffThreshold,
+    compare_png_bytes, generate_diff_heatmap_png, run_project_benchmark, run_project_suite,
+    run_stress_benchmark, BenchConfig, RunStatus, TestRunConfig, VisualDiffResult,
+    VisualDiffThreshold,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 #[derive(Parser)]
 #[command(
     name = "rge-cli",
     version,
-    about = "Validate, inspect, test, and visually diff portable .rge game engine archives"
+    about = "Validate, inspect, test, benchmark, and visually diff portable .rge game engine archives"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -83,6 +85,26 @@ enum Commands {
         /// Optional path to write a visual diff heatmap PNG
         #[arg(long)]
         out_diff: Option<PathBuf>,
+        /// Emit structured JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run headless performance benchmark against docs/PERFORMANCE_TARGETS.md budgets
+    Bench {
+        /// Optional .rge archive to benchmark (if omitted, runs the 200-sprite/100-body stress scene)
+        path: Option<PathBuf>,
+        /// Synthetic stress sprite count when no archive path is supplied (default: 200)
+        #[arg(long, default_value_t = 200)]
+        sprites: usize,
+        /// Synthetic stress physics body count when no archive path is supplied (default: 100)
+        #[arg(long, default_value_t = 100)]
+        bodies: usize,
+        /// Number of 60 Hz simulation ticks to measure (default: 300)
+        #[arg(long, default_value_t = 300)]
+        ticks: u32,
+        /// Fail with exit code 1 if any performance budget is exceeded
+        #[arg(long)]
+        strict: bool,
         /// Emit structured JSON output
         #[arg(long)]
         json: bool,
@@ -437,6 +459,95 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)
+            }
+        }
+        Commands::Bench {
+            path,
+            sprites,
+            bodies,
+            ticks,
+            strict,
+            json,
+        } => {
+            let report_res = if let Some(archive_path) = path {
+                let t0 = Instant::now();
+                match RgeArchive::open_and_validate(&archive_path, &limits) {
+                    Ok(proj) => {
+                        let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        run_project_benchmark(proj, ticks, load_ms)
+                    }
+                    Err(err) => {
+                        report_error(&archive_path, &err, json);
+                        return ExitCode::from(1);
+                    }
+                }
+            } else {
+                let config = BenchConfig {
+                    sprite_count: sprites,
+                    body_count: bodies,
+                    ticks,
+                    fixed_dt_hz: 60,
+                };
+                run_stress_benchmark(&config)
+            };
+
+            let report = match report_res {
+                Ok(r) => r,
+                Err(err) => {
+                    eprintln!("ERROR: benchmark failed: {err}");
+                    return ExitCode::from(1);
+                }
+            };
+
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "RGE BENCH [{}]: {} ({} sprites, {} bodies, {} ticks @ {}Hz)",
+                    if report.overall_passed {
+                        "PASS"
+                    } else {
+                        "WARN"
+                    },
+                    report.project_name,
+                    report.sprite_count,
+                    report.body_count,
+                    report.ticks,
+                    report.fixed_dt_hz
+                );
+                println!(
+                    "  Load: {:.2} ms (target <= {:.1} ms) [{}]",
+                    report.project_load_ms,
+                    report.target_load_ms,
+                    if report.meets_load_target {
+                        "ok"
+                    } else {
+                        "OVER"
+                    }
+                );
+                println!(
+                    "  Tick: mean={:.3} ms | P50={:.3} ms | P95={:.3} ms (<= {:.1}) | P99={:.3} ms (<= {:.1}) | max={:.3} ms",
+                    report.tick_mean_ms,
+                    report.tick_p50_ms,
+                    report.tick_p95_ms,
+                    report.target_p95_ms,
+                    report.tick_p99_ms,
+                    report.target_p99_ms,
+                    report.tick_max_ms
+                );
+                println!(
+                    "  Hash: {}..",
+                    &report.state_hash[..report.state_hash.len().min(12)]
+                );
+            }
+
+            if strict && !report.overall_passed {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
             }
         }
     }

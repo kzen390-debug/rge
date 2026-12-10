@@ -11,6 +11,14 @@ import com.rge.bridge.RgeEngineController
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Bundled offline starter `.rge` templates shipped inside app assets. */
+enum class StarterTemplate(val displayName: String, val assetPath: String) {
+    PLATFORMER("Skybound Runner (Platformer)", "starters/platformer_starter.rge"),
+    TOPDOWN_ARENA("Neon Arena (Top-Down)", "starters/topdown_arena.rge"),
+    PHYSICS_SANDBOX("Stack & Smash (Physics)", "starters/physics_sandbox.rge"),
+    MINIMAL("Minimal Starter", "minimal.rge"),
+}
+
 /**
  * Coordinates Compose editor state, native Rust engine mutations, atomic autosave,
  * and SAF import/export without extra runtime dependencies.
@@ -79,11 +87,11 @@ class EditorStateHolder(
                 refreshAll()
             }
             is RecoveryOutcome.SafeModeStarterFallback -> {
-                loadStarterProject()
+                loadStarterProject(StarterTemplate.MINIMAL)
                 statusBanner = "Safe mode: repeated crashes detected (${outcome.consecutiveCrashes}x) — loaded starter project"
             }
             is RecoveryOutcome.StarterFallback -> {
-                loadStarterProject()
+                loadStarterProject(StarterTemplate.PLATFORMER)
                 if (outcome.hadCorruptAutosave) {
                     statusBanner = "Corrupt autosave quarantined — loaded starter project"
                 }
@@ -91,10 +99,14 @@ class EditorStateHolder(
         }
     }
 
-    fun loadStarterProject() {
-        val bytes = context.assets.open("minimal.rge").use { it.readBytes() }
+    fun loadStarterProject(template: StarterTemplate = StarterTemplate.MINIMAL) {
+        val bytes = runCatching {
+            context.assets.open(template.assetPath).use { it.readBytes() }
+        }.getOrElse {
+            context.assets.open(StarterTemplate.MINIMAL.assetPath).use { it.readBytes() }
+        }
         controller.loadProjectBytes(bytes)
-        statusBanner = "Loaded starter project"
+        statusBanner = "Loaded ${template.displayName}"
         refreshAll()
     }
 

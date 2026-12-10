@@ -7,6 +7,7 @@ on:
       - "rust/**"
       - "android/**"
       - "fixtures/valid/minimal.rge"
+      - "fixtures/starters/**"
       - ".github/workflows/android-build.yml"
   pull_request:
     branches: [main]
@@ -14,6 +15,7 @@ on:
       - "rust/**"
       - "android/**"
       - "fixtures/valid/minimal.rge"
+      - "fixtures/starters/**"
       - ".github/workflows/android-build.yml"
   workflow_dispatch:
 
@@ -86,10 +88,12 @@ jobs:
           readelf -l "${SO_PATH}" | grep -E "LOAD|Align"
           readelf -l "${SO_PATH}" | awk '/LOAD/{found=1} found && /0x4000/{ok=1} END{exit ok ? 0 : 1}'
 
-      - name: Sync minimal.rge asset into Android app
+      - name: Sync starter .rge assets into Android app
         run: |
-          mkdir -p android/app/src/main/assets
+          mkdir -p android/app/src/main/assets/starters
           cp fixtures/valid/minimal.rge android/app/src/main/assets/minimal.rge
+          cp fixtures/starters/*.rge android/app/src/main/assets/starters/
+          ls -lh android/app/src/main/assets/ android/app/src/main/assets/starters/
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -105,6 +109,11 @@ jobs:
       - name: Assemble Android Debug APK
         working-directory: android
         run: gradle :app:assembleDebug --no-daemon
+
+      - name: Report Debug APK Size
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          ls -lh "${APK}"
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4

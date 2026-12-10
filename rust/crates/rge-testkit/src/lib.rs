@@ -1,6 +1,10 @@
+pub mod bench;
 pub mod runner;
 pub mod visual;
 
+pub use bench::{
+    build_stress_project, run_project_benchmark, run_stress_benchmark, BenchConfig, BenchReport,
+};
 pub use runner::{
     run_project_suite, run_test, AssertionOutcome, RunStatus, TestCaseReport, TestRunConfig,
     TestSuiteReport,
@@ -15,6 +19,8 @@ use thiserror::Error;
 /// Errors returned by `rge-testkit` execution or perceptual visual diffing.
 #[derive(Debug, Error)]
 pub enum TestKitError {
+    #[error("format error: {0}")]
+    Format(#[from] rge_format::FormatError),
     #[error("core error: {0}")]
     Core(#[from] rge_core::CoreError),
     #[error("renderer error: {0}")]

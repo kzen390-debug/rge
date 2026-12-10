@@ -21,7 +21,7 @@ jobs:
         run: python3 scripts/validate_schemas.py
 
   rust:
-    name: Rust Format, Clippy & Tests
+    name: Rust Format, Clippy, Tests & Starter Games
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,3 +37,11 @@ jobs:
         run: cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
       - name: Run workspace tests
         run: cargo test --manifest-path rust/Cargo.toml --workspace
+      - name: Validate and test bundled starter games
+        run: |
+          for starter in fixtures/starters/*.rge; do
+            echo "=== Validating ${starter} ==="
+            cargo run --manifest-path rust/Cargo.toml -p rge-cli -- validate "${starter}"
+            echo "=== Testing ${starter} ==="
+            cargo run --manifest-path rust/Cargo.toml -p rge-cli -- test "${starter}"
+          done

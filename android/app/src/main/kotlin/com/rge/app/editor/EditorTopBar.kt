@@ -13,6 +13,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -28,7 +29,7 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Compact mobile-first top editor bar with Undo/Redo, Play/Stop, Grid Snap, Colliders,
- * live FPS/backend pill, and project file actions.
+ * live FPS/backend pill, starter game picker, and project file actions.
  */
 @Composable
 fun EditorTopBar(
@@ -79,13 +80,16 @@ fun EditorTopBar(
                         editor.saveAutosaveNow()
                     },
                 )
-                DropdownMenuItem(
-                    text = { Text("Reload Starter Project") },
-                    onClick = {
-                        menuExpanded = false
-                        editor.loadStarterProject()
-                    },
-                )
+                HorizontalDivider()
+                StarterTemplate.entries.forEach { template ->
+                    DropdownMenuItem(
+                        text = { Text("Starter: ${template.displayName}") },
+                        onClick = {
+                            menuExpanded = false
+                            editor.loadStarterProject(template)
+                        },
+                    )
+                }
             }
         }
 

@@ -1,0 +1,18 @@
+# Rust
+/rust/target/
+**/*.rs.bk
+
+# Android / Gradle
+/android/.gradle/
+/android/**/build/
+/android/local.properties
+*.iml
+.idea/
+*.keystore
+*.jks
+
+# Python / OS
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

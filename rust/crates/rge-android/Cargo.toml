@@ -15,4 +15,5 @@ raw-window-handle.workspace = true
 rge-core = { path = "../rge-core" }
 rge-format = { path = "../rge-format" }
 rge-renderer = { path = "../rge-renderer" }
+rge-testkit = { path = "../rge-testkit" }
 serde_json.workspace = true

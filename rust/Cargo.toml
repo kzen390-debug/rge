@@ -9,6 +9,7 @@ members = [
     "crates/rge-core",
     "crates/rge-animation",
     "crates/rge-renderer",
+    "crates/rge-testkit",
     "crates/rge-android",
 ]
 

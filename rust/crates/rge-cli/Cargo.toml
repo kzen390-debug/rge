@@ -4,11 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Command-line validator and inspector for RGE (.rge) game archives"
+description = "Command-line validator, inspector, deterministic test runner, and visual diff tool for RGE (.rge) game archives"
 
 [dependencies]
 clap.workspace = true
 rge-format = { path = "../rge-format" }
+rge-testkit = { path = "../rge-testkit" }
 serde.workspace = true
 serde_json.workspace = true
 

@@ -1,6 +1,12 @@
 use clap::{Parser, Subcommand};
 use rge_format::{ArchiveLimits, FormatError, RgeArchive};
+use rge_testkit::{
+    compare_png_bytes, generate_diff_heatmap_png, run_project_suite, RunStatus, TestRunConfig,
+    VisualDiffResult, VisualDiffThreshold,
+};
 use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -8,7 +14,7 @@ use std::process::ExitCode;
 #[command(
     name = "rge-cli",
     version,
-    about = "Validate and inspect portable .rge game engine archives"
+    about = "Validate, inspect, test, and visually diff portable .rge game engine archives"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -29,6 +35,54 @@ enum Commands {
     Inspect {
         /// Path to the .rge archive file
         path: PathBuf,
+        /// Emit structured JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run deterministic headless gameplay tests (.rgetest.json) inside a .rge archive
+    Test {
+        /// Path to the .rge archive file
+        path: PathBuf,
+        /// Optional substring filter matched against test_id or archive path
+        #[arg(long)]
+        filter: Option<String>,
+        /// Directory to save captured final-frame PNG snapshots (<test_id>.png)
+        #[arg(long)]
+        snapshot_dir: Option<PathBuf>,
+        /// Directory containing baseline PNGs (<test_id>.png) for SSIM/RMSE visual regression checks
+        #[arg(long)]
+        baseline_dir: Option<PathBuf>,
+        /// Minimum acceptable SSIM score (default: 0.98)
+        #[arg(long, default_value_t = 0.98)]
+        min_ssim: f64,
+        /// Maximum acceptable RMSE in [0, 255] (default: 4.0)
+        #[arg(long, default_value_t = 4.0)]
+        max_rmse: f64,
+        /// Optional override for offscreen frame width
+        #[arg(long)]
+        width: Option<u32>,
+        /// Optional override for offscreen frame height
+        #[arg(long)]
+        height: Option<u32>,
+        /// Emit structured JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare two PNG frames using perceptual SSIM, RMSE, and PSNR metrics
+    Diff {
+        /// Baseline reference PNG image
+        baseline: PathBuf,
+        /// Actual rendered PNG image
+        actual: PathBuf,
+        /// Minimum acceptable SSIM score (default: 0.98)
+        #[arg(long, default_value_t = 0.98)]
+        min_ssim: f64,
+        /// Maximum acceptable RMSE in [0, 255] (default: 4.0)
+        #[arg(long, default_value_t = 4.0)]
+        max_rmse: f64,
+        /// Optional path to write a visual diff heatmap PNG
+        #[arg(long)]
+        out_diff: Option<PathBuf>,
         /// Emit structured JSON output
         #[arg(long)]
         json: bool,
@@ -58,6 +112,13 @@ struct InspectOutput {
     scripts: Vec<String>,
     assets: Vec<String>,
     tests: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct CliTestOutput {
+    suite: rge_testkit::TestSuiteReport,
+    visual_diffs: BTreeMap<String, VisualDiffResult>,
+    overall_passed: bool,
 }
 
 fn main() -> ExitCode {
@@ -154,6 +215,230 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Commands::Test {
+            path,
+            filter,
+            snapshot_dir,
+            baseline_dir,
+            min_ssim,
+            max_rmse,
+            width,
+            height,
+            json,
+        } => {
+            let proj = match RgeArchive::open_and_validate(&path, &limits) {
+                Ok(p) => p,
+                Err(err) => {
+                    report_error(&path, &err, json);
+                    return ExitCode::from(1);
+                }
+            };
+
+            let capture_frames = snapshot_dir.is_some() || baseline_dir.is_some();
+            if let Some(dir) = &snapshot_dir {
+                if let Err(err) = fs::create_dir_all(dir) {
+                    eprintln!(
+                        "ERROR: failed to create snapshot directory {}: {err}",
+                        dir.display()
+                    );
+                    return ExitCode::from(1);
+                }
+            }
+
+            let config = TestRunConfig {
+                capture_final_frame: capture_frames,
+                frame_width: width,
+                frame_height: height,
+            };
+            let suite = run_project_suite(&proj, filter.as_deref(), &config);
+            let threshold = VisualDiffThreshold { min_ssim, max_rmse };
+
+            let mut visual_diffs = BTreeMap::new();
+            let mut visual_ok = true;
+
+            for case in &suite.results {
+                if let Some(png_bytes) = &case.final_frame_png {
+                    if let Some(dir) = &snapshot_dir {
+                        let out_path = dir.join(format!("{}.png", case.test_id));
+                        if let Err(err) = fs::write(&out_path, png_bytes) {
+                            eprintln!("ERROR: failed to write {}: {err}", out_path.display());
+                            visual_ok = false;
+                        }
+                    }
+
+                    if let Some(base_dir) = &baseline_dir {
+                        let base_path = base_dir.join(format!("{}.png", case.test_id));
+                        match fs::read(&base_path) {
+                            Ok(base_bytes) => match compare_png_bytes(&base_bytes, png_bytes) {
+                                Ok(metrics) => {
+                                    let res = threshold.evaluate(metrics);
+                                    if !res.passed {
+                                        visual_ok = false;
+                                        if let Some(snap_dir) = &snapshot_dir {
+                                            if let Ok(heat) =
+                                                generate_diff_heatmap_png(&base_bytes, png_bytes)
+                                            {
+                                                let diff_path = snap_dir
+                                                    .join(format!("{}.diff.png", case.test_id));
+                                                let _ = fs::write(diff_path, heat);
+                                            }
+                                        }
+                                    }
+                                    visual_diffs.insert(case.test_id.clone(), res);
+                                }
+                                Err(err) => {
+                                    eprintln!(
+                                        "ERROR: visual diff failed for {}: {err}",
+                                        case.test_id
+                                    );
+                                    visual_ok = false;
+                                }
+                            },
+                            Err(err) => {
+                                eprintln!(
+                                    "ERROR: missing baseline PNG {}: {err}",
+                                    base_path.display()
+                                );
+                                visual_ok = false;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let overall_passed = suite.status == RunStatus::Passed && visual_ok;
+
+            if json {
+                let out = CliTestOutput {
+                    suite,
+                    visual_diffs,
+                    overall_passed,
+                };
+                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            } else {
+                println!(
+                    "RGE Test Suite: {} ({} passed, {} failed, {} errored, {}ms)",
+                    suite.project_name,
+                    suite.passed,
+                    suite.failed,
+                    suite.errored,
+                    suite.duration_ms
+                );
+                for case in &suite.results {
+                    let badge = match case.status {
+                        RunStatus::Passed => "PASS",
+                        RunStatus::Failed => "FAIL",
+                        RunStatus::Error => "ERR ",
+                    };
+                    println!(
+                        "  [{badge}] {} ({} ticks @ {}Hz, {}ms, hash={}..)",
+                        case.test_id,
+                        case.ticks_executed,
+                        case.fixed_dt_hz,
+                        case.duration_ms,
+                        &case.state_hash[..case.state_hash.len().min(12)]
+                    );
+                    for a in &case.assertions {
+                        let mark = if a.passed { "ok" } else { "FAILED" };
+                        println!("         - {}: [{}] {}", a.assertion_type, mark, a.detail);
+                    }
+                    if let Some(v) = visual_diffs.get(&case.test_id) {
+                        println!(
+                            "         - visual_diff: [{}] ssim={:.4} (min {:.4}), rmse={:.3} (max {:.3})",
+                            if v.passed { "ok" } else { "FAILED" },
+                            v.metrics.ssim,
+                            v.threshold.min_ssim,
+                            v.metrics.rmse,
+                            v.threshold.max_rmse
+                        );
+                    }
+                }
+            }
+
+            if overall_passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Commands::Diff {
+            baseline,
+            actual,
+            min_ssim,
+            max_rmse,
+            out_diff,
+            json,
+        } => {
+            let base_bytes = match fs::read(&baseline) {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!(
+                        "ERROR: failed to read baseline {}: {err}",
+                        baseline.display()
+                    );
+                    return ExitCode::from(1);
+                }
+            };
+            let actual_bytes = match fs::read(&actual) {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!("ERROR: failed to read actual {}: {err}", actual.display());
+                    return ExitCode::from(1);
+                }
+            };
+
+            let metrics = match compare_png_bytes(&base_bytes, &actual_bytes) {
+                Ok(m) => m,
+                Err(err) => {
+                    eprintln!("ERROR: visual diff failed: {err}");
+                    return ExitCode::from(1);
+                }
+            };
+
+            let threshold = VisualDiffThreshold { min_ssim, max_rmse };
+            let result = threshold.evaluate(metrics);
+
+            if let Some(out_path) = out_diff {
+                match generate_diff_heatmap_png(&base_bytes, &actual_bytes) {
+                    Ok(heat) => {
+                        if let Err(err) = fs::write(&out_path, heat) {
+                            eprintln!("ERROR: failed to write {}: {err}", out_path.display());
+                            return ExitCode::from(1);
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("ERROR: failed to generate heatmap: {err}");
+                        return ExitCode::from(1);
+                    }
+                }
+            }
+
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&result).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "VISUAL DIFF [{}]: {}x{} | SSIM={:.4} (min {:.4}) | RMSE={:.3} (max {:.3}) | PSNR={:.2}dB | changed={:.2}%",
+                    if result.passed { "PASS" } else { "FAIL" },
+                    result.metrics.width,
+                    result.metrics.height,
+                    result.metrics.ssim,
+                    result.threshold.min_ssim,
+                    result.metrics.rmse,
+                    result.threshold.max_rmse,
+                    result.metrics.psnr,
+                    result.metrics.changed_pixel_ratio * 100.0
+                );
+            }
+
+            if result.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
     }
 }
 

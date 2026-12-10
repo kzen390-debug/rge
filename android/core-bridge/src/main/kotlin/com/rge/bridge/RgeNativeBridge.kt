@@ -130,6 +130,7 @@ object RgeNativeBridge {
     external fun nativeGetScriptLogsJson(handle: Long): String
 
     @JvmStatic
+    external fun nativeRunProjectTestsJson(handle: Long, filter: String): String
     external fun nativeGetStatsJson(handle: Long): String
 }
 
@@ -312,6 +313,12 @@ class RgeEngineController : AutoCloseable {
         val h = handle
         if (h == 0L) return """{"logs":[],"errors":[]}"""
         return RgeNativeBridge.nativeGetScriptLogsJson(h)
+    }
+
+    fun runProjectTestsJson(filter: String = ""): String {
+        val h = handle
+        if (h == 0L) return """{"status":"error","total":0,"passed":0,"failed":0,"errored":1,"duration_ms":0,"results":[]}"""
+        return RgeNativeBridge.nativeRunProjectTestsJson(h, filter)
     }
 
     fun getStatsJson(): String {

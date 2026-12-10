@@ -1,0 +1,18 @@
+[package]
+name = "rge-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Deterministic headless gameplay test runner, assertion evaluator, and perceptual SSIM/RMSE visual diffing for RGE"
+
+[dependencies]
+rge-core = { path = "../rge-core" }
+rge-format = { path = "../rge-format" }
+rge-physics = { path = "../rge-physics" }
+rge-renderer = { path = "../rge-renderer" }
+rge-scripting = { path = "../rge-scripting" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

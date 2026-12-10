@@ -292,6 +292,25 @@ impl EngineRuntime {
         self.editor.export_project_bytes(world)
     }
 
+    /// Runs all (or filtered) deterministic `.rgetest.json` tests in the loaded project via `rge-testkit`
+    /// without mutating the active editor/gameplay `WorldState`.
+    pub fn run_project_tests_json(&self, filter: &str) -> String {
+        let Some(world) = self.world.as_ref() else {
+            return r#"{"status":"error","total":0,"passed":0,"failed":0,"errored":1,"duration_ms":0,"results":[],"error":"no project loaded"}"#.to_string();
+        };
+        let filter_opt = if filter.is_empty() {
+            None
+        } else {
+            Some(filter)
+        };
+        let report = rge_testkit::run_project_suite(
+            &world.project,
+            filter_opt,
+            &rge_testkit::TestRunConfig::default(),
+        );
+        serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string())
+    }
+
     pub fn script_logs_json(&self) -> String {
         match &self.world {
             Some(world) => serde_json::json!({
@@ -906,6 +925,24 @@ pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetScriptLogsJs
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeRunProjectTestsJson(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    filter: JString<'_>,
+) -> jstring {
+    let filter_str: String = env
+        .get_string(&filter)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    let fallback = r#"{"status":"error","total":0,"passed":0,"failed":0,"errored":1,"duration_ms":0,"results":[]}"#.to_string();
+    let json = with_handle(handle, fallback, |rt| {
+        rt.run_project_tests_json(&filter_str)
+    });
+    to_jstring(&env, json)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetStatsJson(
     env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -978,6 +1015,12 @@ mod tests {
             rt2.load_project_bytes(&exported).unwrap(),
             "Starter Platformer"
         );
+
+        // Run embedded deterministic tests via rge-testkit JNI path without mutating world state.
+        let test_report: serde_json::Value =
+            serde_json::from_str(&rt.run_project_tests_json("")).unwrap();
+        assert_eq!(test_report["total"], 1);
+        assert_eq!(test_report["results"][0]["test_id"], "smoke_jump");
 
         rt.on_surface_destroyed();
     }

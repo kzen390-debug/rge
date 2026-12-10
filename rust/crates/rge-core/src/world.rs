@@ -156,6 +156,81 @@ impl WorldState {
         }
     }
 
+    /// Returns the configured fixed timestep duration in seconds.
+    pub fn fixed_dt_secs(&self) -> f64 {
+        self.fixed_dt_secs
+    }
+
+    /// Overrides the fixed timestep frequency in Hz (clamped to 30..=240 Hz).
+    pub fn set_fixed_dt_hz(&mut self, hz: u32) {
+        let clamped = hz.clamp(30, 240) as f64;
+        self.fixed_dt_secs = 1.0 / clamped;
+    }
+
+    /// Immediately switches to the specified scene path, reinitializing physics, camera, input, audio, and scripts.
+    pub fn switch_scene(&mut self, scene_path: &str) -> Result<(), CoreError> {
+        let scene = self
+            .project
+            .scenes
+            .get(scene_path)
+            .ok_or_else(|| CoreError::SceneNotFound(scene_path.to_string()))?;
+        self.active_scene_path = scene_path.to_string();
+        self.physics = PhysicsWorld::from_scene(&self.project.project, scene);
+        self.reset_camera();
+        self.input.clear();
+        self.audio.stop_all();
+        self.last_physics_events.clear();
+        self.pending_scene_load = None;
+        self.accumulator_secs = 0.0;
+        self.scripts_started = false;
+        self.init_scene_scripts();
+        Ok(())
+    }
+
+    /// Executes exactly one deterministic fixed-timestep simulation tick with zero accumulator drift.
+    /// Used by `rge-testkit` for bit-for-bit reproducible headless gameplay testing.
+    pub fn step_one_fixed_tick(&mut self) {
+        if !self.play_mode {
+            return;
+        }
+        let fixed_dt = self.fixed_dt_secs as f32;
+
+        if !self.scripts_started {
+            self.scripts_started = true;
+            self.run_on_start_hooks();
+            self.apply_pending_scene_load();
+        }
+
+        self.last_physics_events.clear();
+
+        self.run_on_update_hooks(fixed_dt);
+        if self.pending_scene_load.is_some() {
+            self.apply_pending_scene_load();
+            self.input.end_tick();
+            self.tick_count = self.tick_count.saturating_add(1);
+            self.elapsed_secs += self.fixed_dt_secs;
+            return;
+        }
+
+        self.run_on_fixed_update_hooks(fixed_dt);
+        let events = self.physics.step(fixed_dt);
+        if let Some(scene) = self.project.scenes.get_mut(&self.active_scene_path) {
+            self.physics.sync_to_scene(scene);
+        }
+        if !events.is_empty() {
+            self.dispatch_physics_events(&events);
+            self.last_physics_events.extend(events);
+        }
+
+        self.input.end_tick();
+        self.tick_count = self.tick_count.saturating_add(1);
+        self.elapsed_secs += self.fixed_dt_secs;
+
+        if self.pending_scene_load.is_some() {
+            self.apply_pending_scene_load();
+        }
+    }
+
     /// Advances scripts, fixed-timestep Rapier2D physics, collision hooks, and scene transitions.
     /// Returns the number of fixed ticks executed.
     pub fn step(&mut self, dt_secs: f32) -> u32 {

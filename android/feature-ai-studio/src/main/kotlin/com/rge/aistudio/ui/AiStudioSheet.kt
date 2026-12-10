@@ -1,8 +1,8 @@
 package com.rge.aistudio.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,12 +12,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -29,6 +34,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,12 +47,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rge.ai.policy.AiMessageRole
 import com.rge.ai.policy.AiProviderKind
 import com.rge.aistudio.agent.ProjectCheckpointSummary
@@ -54,6 +62,25 @@ import com.rge.aistudio.agent.StagedChangeSet
 import com.rge.aistudio.agent.StagedOpKind
 import com.rge.aistudio.data.AiMessageEntity
 import com.rge.aistudio.testing.VerificationBadge
+
+private object StudioColors {
+    val BgCanvas = Color(0xFF0B0F17)
+    val BgSurface = Color(0xFF111827)
+    val BgCard = Color(0xFF161F30)
+    val BgCardElevated = Color(0xFF1C273B)
+    val BgSelected = Color(0xFF122B40)
+    val BorderSubtle = Color(0xFF1E293B)
+    val BorderMuted = Color(0xFF283548)
+    val AccentCyan = Color(0xFF0EA5E9)
+    val AccentCyanBright = Color(0xFF38BDF8)
+    val AccentCyanMuted = Color(0xFF0C4A6E)
+    val TextPrimary = Color(0xFFF1F5F9)
+    val TextSecondary = Color(0xFF94A3B8)
+    val TextMuted = Color(0xFF64748B)
+    val Danger = Color(0xFFEF4444)
+    val DangerBright = Color(0xFFF87171)
+    val AmberBright = Color(0xFFFBBF24)
+}
 
 /**
  * Full-screen / overlay conversational AI Studio UI for RGE.
@@ -81,127 +108,215 @@ fun AiStudioSheet(
 
     Surface(
         modifier = modifier.fillMaxSize(),
-        color = Color(0xFF0F172A),
-        contentColor = Color(0xFFF8FAFC),
+        color = StudioColors.BgCanvas,
+        contentColor = StudioColors.TextPrimary,
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
             // Top bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF1E293B))
+                    .background(StudioColors.BgSurface)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "RGE AI Studio",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = StudioColors.TextPrimary,
+                        )
+                        Text(
+                            text = "✦",
+                            fontSize = 13.sp,
+                            color = StudioColors.AccentCyanBright,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "RGE AI Studio",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                    )
-                    Text(
-                        text = "${state.projectName} • Verified Free Only",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF38BDF8),
+                        text = state.projectName,
+                        fontSize = 11.sp,
+                        color = StudioColors.TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .background(StudioColors.BgCard, RoundedCornerShape(6.dp))
+                            .border(1.dp, StudioColors.BorderSubtle, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (state.checkpoints.isNotEmpty()) {
-                        TextButton(onClick = { showCheckpointsDialog = true }) {
-                            Text("Rollback (${state.checkpoints.size})", color = Color(0xFFFBBF24))
-                        }
+                        StudioHeaderChip(
+                            text = "Undo (${state.checkpoints.size})",
+                            textColor = StudioColors.AmberBright,
+                            onClick = { showCheckpointsDialog = true },
+                        )
                     }
-                    TextButton(onClick = { showSettingsDialog = true }) {
-                        Text("Providers", color = Color(0xFFCBD5E1))
-                    }
-                    TextButton(onClick = { controller.clearConversation() }) {
-                        Text("Clear", color = Color(0xFF94A3B8))
-                    }
-                    TextButton(onClick = onClose) {
-                        Text("Close", color = Color(0xFFF87171))
+                    StudioHeaderChip(
+                        text = "Providers",
+                        textColor = StudioColors.TextPrimary,
+                        onClick = { showSettingsDialog = true },
+                    )
+                    StudioHeaderChip(
+                        text = "Clear",
+                        textColor = StudioColors.TextSecondary,
+                        onClick = { controller.clearConversation() },
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StudioColors.BgCard)
+                            .border(1.dp, StudioColors.BorderMuted, RoundedCornerShape(8.dp))
+                            .clickable(onClick = onClose),
+                    ) {
+                        Text(
+                            text = "✕",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = StudioColors.TextPrimary,
+                        )
                     }
                 }
             }
 
-            // Mode selector chips
+            // Full-width segmented mode selector (Ask | Plan | Build) — never clips
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioColors.BgSurface)
+                    .border(1.dp, StudioColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 for (mode in AiStudioMode.entries) {
-                    FilterChip(
-                        selected = state.mode == mode,
-                        onClick = { controller.setMode(mode) },
-                        label = { Text("${mode.displayName} (${mode.permissionBadge})") },
-                    )
-                }
-            }
-
-            // Active model & quota strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF172033))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                val modelLabel = state.selectedModelId.ifBlank {
-                    if (state.isLoadingModels) "Loading verified free models..." else "No model selected"
-                }
-                val quotaLabel = when (state.activeProvider) {
-                    AiProviderKind.OLLAMA_LOCAL -> "Ollama LAN • Unmetered"
-                    AiProviderKind.OPENROUTER_FREE -> {
-                        val rpm = state.quota?.requestsPerMinuteLimit ?: 20
-                        val rpd = state.quota?.requestsPerDayLimit ?: 50
-                        "OpenRouter Free • $rpm RPM / $rpd RPD"
+                    val selected = state.mode == mode
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (selected) StudioColors.BgSelected else Color.Transparent)
+                            .then(
+                                if (selected) {
+                                    Modifier.border(1.dp, StudioColors.AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(7.dp))
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clickable { controller.setMode(mode) }
+                            .padding(vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = mode.displayName,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) StudioColors.AccentCyanBright else StudioColors.TextSecondary,
+                            maxLines = 1,
+                        )
                     }
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = modelLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFFE2E8F0),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = quotaLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF94A3B8),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                TextButton(onClick = { controller.refreshCatalogAndQuota(forceRefresh = true) }) {
-                    Text("Refresh", color = Color(0xFF38BDF8))
-                }
             }
 
-            // 7-State Evidence-Backed Verification & Self-Repair Bar
-            VerificationEvidenceBar(
-                state = state,
-                onRunTests = { controller.runDeterministicTests() },
-                onStartRepair = { controller.startBoundedSelfRepair(autoApplyNonDestructive = false) },
-            )
+            // Unified Model + Verification Evidence Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioColors.BgSurface)
+                    .border(1.dp, StudioColors.BorderSubtle, RoundedCornerShape(10.dp)),
+            ) {
+                // Active model & quota strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    val modelLabel = state.selectedModelId.ifBlank {
+                        if (state.isLoadingModels) "Loading verified free models..." else "No model selected"
+                    }
+                    val quotaLabel = when (state.activeProvider) {
+                        AiProviderKind.OLLAMA_LOCAL -> "Ollama LAN • Unmetered"
+                        AiProviderKind.OPENROUTER_FREE -> {
+                            val rpm = state.quota?.requestsPerMinuteLimit ?: 20
+                            val rpd = state.quota?.requestsPerDayLimit ?: 50
+                            "OpenRouter Free • $rpm RPM / $rpd RPD"
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = modelLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = StudioColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = quotaLabel,
+                            fontSize = 10.sp,
+                            color = StudioColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    StudioHeaderChip(
+                        text = "Refresh ›",
+                        textColor = StudioColors.AccentCyanBright,
+                        onClick = { controller.refreshCatalogAndQuota(forceRefresh = true) },
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(StudioColors.BorderSubtle),
+                )
+
+                // 7-State Evidence-Backed Verification & Self-Repair Bar
+                VerificationEvidenceBar(
+                    state = state,
+                    onRunTests = { controller.runDeterministicTests() },
+                    onStartRepair = { controller.startBoundedSelfRepair(autoApplyNonDestructive = false) },
+                )
+            }
 
             state.errorMessage?.let { err ->
                 Text(
                     text = err,
                     color = Color(0xFFFCA5A5),
-                    style = MaterialTheme.typography.labelMedium,
+                    fontSize = 11.sp,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(Color(0xFF450A0A))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                 )
             }
 
@@ -209,15 +324,15 @@ fun AiStudioSheet(
                 Text(
                     text = info,
                     color = Color(0xFFBAE6FD),
-                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF0C4A6E))
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioColors.AccentCyanMuted)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
-
-            HorizontalDivider(color = Color(0xFF334155))
 
             // Chat transcript
             if (state.messages.isEmpty()) {
@@ -259,33 +374,65 @@ fun AiStudioSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF1E293B))
-                    .padding(10.dp),
+                    .background(StudioColors.BgCanvas)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OutlinedTextField(
                     value = promptText,
                     onValueChange = { promptText = it },
-                    placeholder = { Text("Ask RGE AI Studio (${state.mode.displayName} mode)...") },
+                    placeholder = {
+                        Text(
+                            "Ask RGE AI Studio (${state.mode.displayName})...",
+                            fontSize = 13.sp,
+                            color = StudioColors.TextMuted,
+                        )
+                    },
+                    shape = RoundedCornerShape(22.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = StudioColors.BgSurface,
+                        unfocusedContainerColor = StudioColors.BgSurface,
+                        focusedBorderColor = StudioColors.AccentCyan,
+                        unfocusedBorderColor = StudioColors.BorderMuted,
+                        focusedTextColor = StudioColors.TextPrimary,
+                        unfocusedTextColor = StudioColors.TextPrimary,
+                    ),
                     modifier = Modifier.weight(1f),
                     maxLines = 4,
                     enabled = !state.isStreaming && !state.isRepairing,
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 if (state.isStreaming) {
-                    OutlinedButton(onClick = { controller.cancelStreaming() }) {
-                        Text("Stop")
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .height(42.dp)
+                            .clip(CircleShape)
+                            .background(StudioColors.Danger)
+                            .clickable { controller.cancelStreaming() }
+                            .padding(horizontal = 14.dp),
+                    ) {
+                        Text("Stop", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 } else {
-                    Button(
-                        onClick = {
-                            val toSend = promptText
-                            promptText = ""
-                            controller.sendPrompt(toSend)
-                        },
-                        enabled = promptText.isNotBlank() && !state.isRepairing,
+                    val canSend = promptText.isNotBlank() && !state.isRepairing
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) StudioColors.AccentCyan else StudioColors.BgCardElevated)
+                            .clickable(enabled = canSend) {
+                                val toSend = promptText
+                                promptText = ""
+                                controller.sendPrompt(toSend)
+                            },
                     ) {
-                        Text("Send")
+                        Text(
+                            text = "➤",
+                            color = if (canSend) Color.White else StudioColors.TextMuted,
+                            fontSize = 16.sp,
+                        )
                     }
                 }
             }
@@ -335,6 +482,31 @@ fun AiStudioSheet(
 }
 
 @Composable
+private fun StudioHeaderChip(
+    text: String,
+    textColor: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(StudioColors.BgCard)
+            .border(1.dp, StudioColors.BorderMuted, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun VerificationEvidenceBar(
     state: AiStudioUiState,
     onRunTests: () -> Unit,
@@ -345,11 +517,11 @@ private fun VerificationEvidenceBar(
         VerificationBadge.TEST_PASSED, VerificationBadge.COMPILED_SUCCESSFULLY, VerificationBadge.VALIDATED_SUCCESSFULLY ->
             Color(0xFF14532D)
         VerificationBadge.PARTIALLY_PASSED, VerificationBadge.RUNTIME_STARTED ->
-            Color(0xFF713F12)
+            Color(0xFF422006)
         VerificationBadge.FAILED ->
-            Color(0xFF7F1D1D)
+            Color(0xFF450A0A)
         VerificationBadge.NOT_TESTED ->
-            Color(0xFF334155)
+            StudioColors.BgCardElevated
     }
     val badgeFg = when (ev.badge) {
         VerificationBadge.TEST_PASSED, VerificationBadge.COMPILED_SUCCESSFULLY, VerificationBadge.VALIDATED_SUCCESSFULLY ->
@@ -359,14 +531,13 @@ private fun VerificationEvidenceBar(
         VerificationBadge.FAILED ->
             Color(0xFFFCA5A5)
         VerificationBadge.NOT_TESTED ->
-            Color(0xFFCBD5E1)
+            StudioColors.TextSecondary
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF111827))
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -377,40 +548,56 @@ private fun VerificationEvidenceBar(
         ) {
             Text(
                 text = ev.badge.label,
-                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 color = badgeFg,
                 modifier = Modifier
                     .background(badgeBg, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
             )
             Text(
                 text = if (state.isRepairing) {
-                    "Repairing (${state.repairAttempt}/3 • ${state.repairToolCallsUsed}/20 tools)..."
+                    "Repairing (${state.repairAttempt}/3 • ${state.repairToolCallsUsed}/20)..."
                 } else {
                     ev.summary
                 },
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFF94A3B8),
+                fontSize = 11.sp,
+                color = StudioColors.TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(
-                onClick = onRunTests,
-                enabled = !state.isRunningTests && !state.isRepairing,
-            ) {
-                Text(if (state.isRunningTests) "Running..." else "Run Tests", color = Color(0xFF38BDF8))
-            }
+        Spacer(modifier = Modifier.width(6.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (ev.canAutoRepair) {
-                TextButton(
-                    onClick = onStartRepair,
-                    enabled = !state.isRepairing && !state.isStreaming,
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF422006))
+                        .border(1.dp, StudioColors.AmberBright.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .clickable(enabled = !state.isRepairing && !state.isStreaming, onClick = onStartRepair)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                 ) {
-                    Text("Repair (3x)", color = Color(0xFFFBBF24))
+                    Text("Repair (3x)", color = StudioColors.AmberBright, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(StudioColors.AccentCyan)
+                    .clickable(enabled = !state.isRunningTests && !state.isRepairing, onClick = onRunTests)
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = if (state.isRunningTests) "Running..." else "Run Tests",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -425,7 +612,8 @@ private fun StagedDiffApprovalCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF172554))
+            .background(StudioColors.BgSurface)
+            .border(1.dp, StudioColors.AccentCyan.copy(alpha = 0.45f))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -436,14 +624,14 @@ private fun StagedDiffApprovalCard(
         ) {
             Text(
                 text = "Staged Diff Review (${changeSet.operations.size} change${if (changeSet.operations.size == 1) "" else "s"})",
-                style = MaterialTheme.typography.titleSmall,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
             )
             Text(
                 text = if (changeSet.hasDestructiveOperations) "INCLUDES DELETE" else "AUTO-CHECKPOINT",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (changeSet.hasDestructiveOperations) Color(0xFFFCA5A5) else Color(0xFF7DD3FC),
+                fontSize = 10.sp,
+                color = if (changeSet.hasDestructiveOperations) Color(0xFFFCA5A5) else StudioColors.AccentCyanBright,
                 fontWeight = FontWeight.SemiBold,
             )
         }
@@ -453,29 +641,30 @@ private fun StagedDiffApprovalCard(
                 .fillMaxWidth()
                 .heightIn(max = 180.dp)
                 .verticalScroll(rememberScrollState())
-                .background(Color(0xFF0F172A), RoundedCornerShape(8.dp))
+                .background(StudioColors.BgCanvas, RoundedCornerShape(8.dp))
+                .border(1.dp, StudioColors.BorderSubtle, RoundedCornerShape(8.dp))
                 .padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             for (op in changeSet.operations) {
                 val badgeColor = when (op.kind) {
                     StagedOpKind.CREATE -> Color(0xFF4ADE80)
-                    StagedOpKind.UPDATE -> Color(0xFF38BDF8)
-                    StagedOpKind.DELETE -> Color(0xFFF87171)
+                    StagedOpKind.UPDATE -> StudioColors.AccentCyanBright
+                    StagedOpKind.DELETE -> StudioColors.DangerBright
                 }
                 Text(
                     text = "[${op.kind.badge}] ${op.summary}",
-                    style = MaterialTheme.typography.labelMedium,
+                    fontSize = 11.sp,
                     color = badgeColor,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     text = op.diffPreview,
-                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
-                    color = Color(0xFFE2E8F0),
+                    color = StudioColors.TextPrimary,
                 )
-                HorizontalDivider(color = Color(0xFF1E293B))
+                HorizontalDivider(color = StudioColors.BorderSubtle)
             }
         }
 
@@ -493,7 +682,7 @@ private fun StagedDiffApprovalCard(
                 onClick = onApprove,
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (changeSet.hasDestructiveOperations) Color(0xFFB91C1C) else Color(0xFF0284C7),
+                    containerColor = if (changeSet.hasDestructiveOperations) Color(0xFFB91C1C) else StudioColors.AccentCyan,
                 ),
             ) {
                 Text(if (changeSet.hasDestructiveOperations) "Review Delete..." else "Approve & Apply")
@@ -521,7 +710,7 @@ private fun CheckpointsRollbackDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF1E293B), RoundedCornerShape(8.dp))
+                            .background(StudioColors.BgCard, RoundedCornerShape(8.dp))
                             .padding(8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -536,11 +725,11 @@ private fun CheckpointsRollbackDialog(
                             Text(
                                 text = "${cp.id} • #${cp.sha256Short} • ${cp.byteSize / 1024} KB",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF94A3B8),
+                                color = StudioColors.TextSecondary,
                             )
                         }
                         TextButton(onClick = { onRollback(cp.id) }) {
-                            Text("Rollback", color = Color(0xFFFBBF24))
+                            Text("Rollback", color = StudioColors.AmberBright)
                         }
                     }
                 }
@@ -587,41 +776,60 @@ private fun EmptyStudioPromptStarters(
     modifier: Modifier = Modifier,
 ) {
     val starters = listOf(
-        "Explain the entities and Rhai scripts in my active scene.",
-        "Plan a collectible coin pickup with a sensor trigger and sound effect.",
-        "Check my script logs and suggest a deterministic .rgetest.json test.",
+        "Explain the entities and Rhai scripts in my active scene." to "Analyze entity hierarchy & active scripts",
+        "Plan a collectible coin pickup with a sensor trigger and sound effect." to "Design logical flow, events & collision",
+        "Check my script logs and suggest a deterministic .rgetest.json test." to "Generate JSON test suite for validation",
     )
     Column(
-        modifier = modifier.padding(16.dp),
+        modifier = modifier.padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.Start,
     ) {
         Text(
-            text = "${mode.displayName} Mode (${mode.permissionBadge})",
-            style = MaterialTheme.typography.titleMedium,
-            color = Color.White,
-            fontWeight = FontWeight.SemiBold,
+            text = "${mode.displayName} Mode — ${mode.permissionBadge}",
+            fontSize = 15.sp,
+            color = StudioColors.TextPrimary,
+            fontWeight = FontWeight.Bold,
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = mode.description,
-            style = MaterialTheme.typography.bodySmall,
-            color = Color(0xFF94A3B8),
+            fontSize = 12.sp,
+            color = StudioColors.TextSecondary,
         )
-        Spacer(modifier = Modifier.height(16.dp))
-        for (starter in starters) {
-            Box(
+        Spacer(modifier = Modifier.height(14.dp))
+        for ((prompt, subtitle) in starters) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 4.dp)
-                    .background(Color(0xFF1E293B), RoundedCornerShape(10.dp))
-                    .clickable { onPickStarter(starter) }
-                    .padding(12.dp),
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioColors.BgSurface)
+                    .border(1.dp, StudioColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .clickable { onPickStarter(prompt) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = prompt,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = StudioColors.TextPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        fontSize = 10.sp,
+                        color = StudioColors.TextSecondary,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = starter,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFE2E8F0),
+                    text = "›",
+                    fontSize = 18.sp,
+                    color = StudioColors.TextMuted,
                 )
             }
         }
@@ -632,9 +840,14 @@ private fun EmptyStudioPromptStarters(
 private fun ChatMessageBubble(message: AiMessageEntity) {
     val isUser = message.role == AiMessageRole.USER.name
     val bgColor = when {
-        message.isError -> Color(0xFF7F1D1D)
-        isUser -> Color(0xFF0369A1)
-        else -> Color(0xFF1E293B)
+        message.isError -> Color(0xFF450A0A)
+        isUser -> StudioColors.AccentCyanMuted
+        else -> StudioColors.BgSurface
+    }
+    val borderColor = when {
+        message.isError -> StudioColors.Danger.copy(alpha = 0.5f)
+        isUser -> StudioColors.AccentCyan.copy(alpha = 0.45f)
+        else -> StudioColors.BorderSubtle
     }
     val alignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
 
@@ -642,20 +855,22 @@ private fun ChatMessageBubble(message: AiMessageEntity) {
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .background(bgColor, RoundedCornerShape(12.dp))
-                .padding(12.dp),
+                .clip(RoundedCornerShape(12.dp))
+                .background(bgColor)
+                .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                .padding(11.dp),
         ) {
             Text(
                 text = if (isUser) "You" else "RGE AI",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFFCBD5E1),
+                fontSize = 10.sp,
+                color = if (isUser) StudioColors.AccentCyanBright else StudioColors.TextSecondary,
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = message.content.ifEmpty { "..." },
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White,
+                fontSize = 13.sp,
+                color = StudioColors.TextPrimary,
             )
         }
     }
@@ -750,7 +965,7 @@ private fun ProviderSettingsDialog(
                             Text(
                                 text = (if (selected) "● " else "○ ") + model.name,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (selected) Color(0xFF38BDF8) else Color.Unspecified,
+                                color = if (selected) StudioColors.AccentCyanBright else Color.Unspecified,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onSelectModel(model.id) }
@@ -792,7 +1007,7 @@ private fun CloudPrivacyConsentDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TextButton(
                     onClick = onSwitchToOllama,
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF38BDF8)),
+                    colors = ButtonDefaults.textButtonColors(contentColor = StudioColors.AccentCyanBright),
                 ) {
                     Text("Use Local Ollama")
                 }

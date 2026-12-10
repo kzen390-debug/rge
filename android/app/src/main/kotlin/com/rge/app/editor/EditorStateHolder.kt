@@ -21,7 +21,7 @@ enum class StarterTemplate(val displayName: String, val assetPath: String) {
 
 /**
  * Coordinates Compose editor state, native Rust engine mutations, atomic autosave,
- * and SAF import/export without extra runtime dependencies.
+ * multi-layer stacking, and SAF import/export without extra runtime dependencies.
  */
 class EditorStateHolder(
     private val context: Context,
@@ -43,6 +43,8 @@ class EditorStateHolder(
     var activeTool by mutableStateOf(EditorTool.SELECT_MOVE)
     var activeTab by mutableStateOf(EditorTab.SCENE)
     var drawerExpanded by mutableStateOf(true)
+    var toolRailCollapsed by mutableStateOf(false)
+    var collapsedGroupIds by mutableStateOf<Set<String>>(emptySet())
     var showColliders by mutableStateOf(false)
     var showVirtualPad by mutableStateOf(true)
 
@@ -106,6 +108,7 @@ class EditorStateHolder(
             context.assets.open(StarterTemplate.MINIMAL.assetPath).use { it.readBytes() }
         }
         controller.loadProjectBytes(bytes)
+        collapsedGroupIds = emptySet()
         statusBanner = "Loaded ${template.displayName}"
         refreshAll()
     }
@@ -119,6 +122,7 @@ class EditorStateHolder(
             "Open failed: ${obj?.optString("error", "invalid .rge")}"
         }
         if (ok) {
+            collapsedGroupIds = emptySet()
             refreshAll()
             saveAutosaveNow()
         }
@@ -174,6 +178,14 @@ class EditorStateHolder(
         refreshAll()
     }
 
+    fun toggleGroupCollapsed(entityId: String) {
+        collapsedGroupIds = if (entityId in collapsedGroupIds) {
+            collapsedGroupIds - entityId
+        } else {
+            collapsedGroupIds + entityId
+        }
+    }
+
     fun selectEntity(entityId: String) {
         controller.selectEntity(entityId)
         refreshAll()
@@ -188,21 +200,86 @@ class EditorStateHolder(
         }
     }
 
-    fun duplicateSelected() {
-        val sel = snapshot.selectedEntityId ?: return
-        val dup = controller.duplicateEntity(sel)
+    /**
+     * Stacks a sprite/effect child layer onto [parentId] (or the currently selected entity)
+     * using `parent_id`, local `[0, 0]` offset, and incremented `z_index`.
+     */
+    fun addLayerToEntity(
+        parentId: String? = snapshot.selectedEntityId,
+        spriteAsset: String,
+        layerName: String? = null,
+        tintRgba: List<Float>? = null,
+    ) {
+        val targetParentId = parentId ?: return
+        val parentRow = snapshot.entities.firstOrNull { it.id == targetParentId } ?: return
+        val rootParentId = parentRow.parentId ?: parentRow.id
+        val rootRow = snapshot.entities.firstOrNull { it.id == rootParentId } ?: parentRow
+        val siblingLayers = snapshot.entities.filter { it.parentId == rootParentId }
+        val nextZ = (listOf(rootRow.zIndex) + siblingLayers.map { it.zIndex }).max() + 1
+        val baseName = layerName ?: spriteAsset.substringAfterLast('/').substringBeforeLast('.')
+            .ifEmpty { "Layer ${siblingLayers.size + 1}" }
+
+        val createdId = controller.createEntity(baseName, 0f, 0f, spriteAsset)
+        if (createdId.isEmpty()) return
+
+        val patch = JSONObject().apply {
+            put("parent_id", rootParentId)
+            put("position", JSONArray(listOf(0.0, 0.0)))
+            put("sprite_z_index", nextZ)
+            if (tintRgba != null && tintRgba.size == 4) {
+                put("sprite_tint", JSONArray(tintRgba.map { it.toDouble() }))
+            }
+        }
+        controller.updateEntityJson(createdId, patch.toString())
+        // Keep the root object selected so the user sees its updated layer stack immediately.
+        controller.selectEntity(rootParentId)
+        collapsedGroupIds = collapsedGroupIds - rootParentId
+        statusBanner = "Stacked layer '$baseName' (z=$nextZ) on ${rootRow.name}"
+        activeTab = EditorTab.INSPECTOR
+        refreshAll()
+    }
+
+    fun duplicateEntity(entityId: String) {
+        val dup = controller.duplicateEntity(entityId)
         if (dup.isNotEmpty()) {
             statusBanner = "Duplicated → $dup"
             refreshAll()
         }
     }
 
+    fun duplicateSelected() {
+        val sel = snapshot.selectedEntityId ?: return
+        duplicateEntity(sel)
+    }
+
+    fun deleteEntity(entityId: String, cascadeChildren: Boolean = true) {
+        if (snapshot.playMode) {
+            statusBanner = "Stop Play mode before deleting entities"
+            return
+        }
+        val children = if (cascadeChildren) {
+            snapshot.entities.filter { it.parentId == entityId }.map { it.id }
+        } else {
+            emptyList()
+        }
+        for (childId in children) {
+            controller.deleteEntity(childId)
+        }
+        if (controller.deleteEntity(entityId)) {
+            statusBanner = if (children.isNotEmpty()) {
+                "Deleted $entityId (+${children.size} layers)"
+            } else {
+                "Deleted $entityId"
+            }
+            refreshAll()
+        } else {
+            statusBanner = "Could not delete $entityId"
+        }
+    }
+
     fun deleteSelected() {
         val sel = snapshot.selectedEntityId ?: return
-        if (controller.deleteEntity(sel)) {
-            statusBanner = "Deleted $sel"
-            refreshAll()
-        }
+        deleteEntity(sel, cascadeChildren = true)
     }
 
     fun undo() {
@@ -219,15 +296,22 @@ class EditorStateHolder(
         }
     }
 
-    fun patchSelectedEntity(builder: JSONObject.() -> Unit) {
-        val sel = snapshot.selectedEntityId ?: return
+    fun patchEntity(entityId: String, builder: JSONObject.() -> Unit) {
         val patch = JSONObject().apply(builder)
-        val res = runCatching { JSONObject(controller.updateEntityJson(sel, patch.toString())) }.getOrNull()
+        val res = runCatching { JSONObject(controller.updateEntityJson(entityId, patch.toString())) }.getOrNull()
         if (res?.optBoolean("ok", false) != true) {
             statusBanner = res?.optString("error", "Update failed")
         }
         refreshAll()
     }
+
+    fun patchSelectedEntity(builder: JSONObject.() -> Unit) {
+        val sel = snapshot.selectedEntityId ?: return
+        patchEntity(sel, builder)
+    }
+
+    fun fetchEntityDetail(entityId: String): EntityDetail? =
+        EditorJsonParser.parseEntityDetail(controller.getEntityDetailJson(entityId))
 
     fun patchPosition(x: Float, y: Float) {
         patchSelectedEntity {

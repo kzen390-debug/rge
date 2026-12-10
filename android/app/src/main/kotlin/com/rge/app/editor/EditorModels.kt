@@ -7,7 +7,7 @@ enum class EditorTab(val label: String) {
     SCENE("Scene"),
     INSPECTOR("Inspector"),
     ASSETS("Assets"),
-    SCRIPTS("Scripts"),
+    SCRIPTS("Script"),
     CONSOLE("Console"),
 }
 
@@ -15,6 +15,20 @@ enum class EditorTool(val label: String) {
     SELECT_MOVE("Move"),
     PAN_ZOOM("Pan"),
 }
+
+data class SpriteTintPreset(
+    val label: String,
+    val rgba: List<Float>,
+)
+
+val DEFAULT_TINT_PRESETS = listOf(
+    SpriteTintPreset("Normal", listOf(1f, 1f, 1f, 1f)),
+    SpriteTintPreset("Ghost 50%", listOf(1f, 1f, 1f, 0.5f)),
+    SpriteTintPreset("Cyan Glow", listOf(0.35f, 0.90f, 1f, 0.78f)),
+    SpriteTintPreset("Gold Aura", listOf(1f, 0.84f, 0.30f, 0.78f)),
+    SpriteTintPreset("Shadow", listOf(0.18f, 0.22f, 0.32f, 0.65f)),
+    SpriteTintPreset("Crimson", listOf(1f, 0.32f, 0.38f, 0.85f)),
+)
 
 data class EntityRow(
     val id: String,
@@ -47,6 +61,7 @@ data class EditorSnapshot(
 data class EntityDetail(
     val id: String,
     val name: String,
+    val parentId: String?,
     val active: Boolean,
     val x: Float,
     val y: Float,
@@ -56,9 +71,14 @@ data class EntityDetail(
     val spriteAsset: String?,
     val spriteWidth: Float,
     val spriteHeight: Float,
+    val spriteTint: List<Float>,
     val spriteZIndex: Int,
     val spriteFlipX: Boolean,
     val spriteFlipY: Boolean,
+    val spriteAnimClip: String?,
+    val spriteAnimFps: Int,
+    val spriteAnimFrames: Int,
+    val spriteAnimLoop: Boolean,
     val physicsBodyType: String?,
     val physicsFixedRotation: Boolean,
     val physicsGravityScale: Float,
@@ -137,6 +157,18 @@ object EditorJsonParser {
         val scale = transform?.optJSONArray("scale")
         val sprite = obj.optJSONObject("sprite")
         val spriteSize = sprite?.optJSONArray("size")
+        val tintArr = sprite?.optJSONArray("tint")
+        val tint = if (tintArr != null && tintArr.length() == 4) {
+            listOf(
+                tintArr.optDouble(0, 1.0).toFloat(),
+                tintArr.optDouble(1, 1.0).toFloat(),
+                tintArr.optDouble(2, 1.0).toFloat(),
+                tintArr.optDouble(3, 1.0).toFloat(),
+            )
+        } else {
+            listOf(1f, 1f, 1f, 1f)
+        }
+        val anim = sprite?.optJSONObject("animation")
         val physics = obj.optJSONObject("physics")
         val collider = physics?.optJSONObject("collider")
         val scriptsArr = obj.optJSONArray("scripts") ?: JSONArray()
@@ -151,6 +183,7 @@ object EditorJsonParser {
         return EntityDetail(
             id = obj.optString("id"),
             name = obj.optString("name"),
+            parentId = obj.optString("parent_id").takeIf { it.isNotEmpty() && it != "null" },
             active = obj.optBoolean("active", true),
             x = pos?.optDouble(0, 0.0)?.toFloat() ?: 0f,
             y = pos?.optDouble(1, 0.0)?.toFloat() ?: 0f,
@@ -160,9 +193,14 @@ object EditorJsonParser {
             spriteAsset = sprite?.optString("asset_path")?.takeIf { it.isNotEmpty() },
             spriteWidth = spriteSize?.optDouble(0, 48.0)?.toFloat() ?: 48f,
             spriteHeight = spriteSize?.optDouble(1, 48.0)?.toFloat() ?: 48f,
+            spriteTint = tint,
             spriteZIndex = sprite?.optInt("z_index", 0) ?: 0,
             spriteFlipX = sprite?.optBoolean("flip_x", false) ?: false,
             spriteFlipY = sprite?.optBoolean("flip_y", false) ?: false,
+            spriteAnimClip = anim?.optString("clip")?.takeIf { it.isNotEmpty() },
+            spriteAnimFps = anim?.optInt("fps", 8) ?: 8,
+            spriteAnimFrames = anim?.optInt("frames", 4) ?: 4,
+            spriteAnimLoop = anim?.optBoolean("loop", true) ?: true,
             physicsBodyType = physics?.optString("body_type")?.takeIf { it.isNotEmpty() },
             physicsFixedRotation = physics?.optBoolean("fixed_rotation", true) ?: true,
             physicsGravityScale = physics?.optDouble("gravity_scale", 1.0)?.toFloat() ?: 1f,

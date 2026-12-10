@@ -245,12 +245,30 @@ mod tests {
                 &mut world,
                 &new_id,
                 EntityPatch {
+                    parent_id: Some("ent_player".to_string()),
                     rotation_deg: Some(45.0),
+                    sprite_z_index: Some(3),
+                    sprite_animation: Some(
+                        serde_json::json!({"clip": "run", "fps": 12, "frames": 4, "loop": true}),
+                    ),
                     physics_body_type: Some(BodyType::Static),
                     ..Default::default()
                 },
             )
             .expect("patch entity");
+        let patched = world
+            .active_scene()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == new_id)
+            .unwrap();
+        assert_eq!(patched.parent_id.as_deref(), Some("ent_player"));
+        assert!(patched
+            .sprite
+            .as_ref()
+            .and_then(|s| s.animation.as_ref())
+            .is_some());
         let dup_id = editor
             .duplicate_entity(&mut world, &new_id)
             .expect("duplicate entity");

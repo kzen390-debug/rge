@@ -6,21 +6,29 @@ import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,6 +60,8 @@ import com.rge.app.editor.EditorStateHolder
 import com.rge.app.editor.EditorTool
 import com.rge.app.editor.EditorToolRail
 import com.rge.app.editor.EditorTopBar
+import com.rge.app.editor.IdeSparkleIcon
+import com.rge.app.editor.RgeIdeColors
 import com.rge.bridge.RgeEngineController
 import com.rge.bridge.RgeViewport
 import com.rge.bridge.ViewportInteractionMode
@@ -63,9 +73,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize()) {
+            MaterialTheme(colorScheme = darkColorScheme(background = RgeIdeColors.BgCanvas, surface = RgeIdeColors.BgSurface)) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = RgeIdeColors.BgCanvas,
+                ) {
                     RgeVisualEditorScreen(
                         onEditorReady = { activeEditor = it },
                     )
@@ -270,8 +284,17 @@ private fun RgeVisualEditorScreen(
         else -> ViewportInteractionMode.SELECT_AND_MOVE
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(RgeIdeColors.BgCanvas),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
             EditorTopBar(
                 editor = editor,
                 onOpenProject = { openProjectLauncher.launch(arrayOf("*/*")) },
@@ -309,30 +332,41 @@ private fun RgeVisualEditorScreen(
                             .padding(10.dp),
                     )
 
-                    Button(
-                        onClick = { showAiStudio = true },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xDD0284C7),
-                            contentColor = Color.White,
-                        ),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(10.dp),
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(RgeIdeColors.BgSurfaceGlass)
+                            .border(1.dp, RgeIdeColors.BorderAccent, RoundedCornerShape(10.dp))
+                            .clickable { showAiStudio = true }
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
                     ) {
-                        Text("AI Studio")
+                        IdeSparkleIcon(color = RgeIdeColors.AccentCyanBright, size = 15.dp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "AI Studio",
+                            color = RgeIdeColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
 
                 editor.statusBanner?.let { banner ->
                     Text(
                         text = banner,
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
+                        color = RgeIdeColors.TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(top = 10.dp)
-                            .background(Color(0xDD0284C7), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(RgeIdeColors.BgSurfaceGlass)
+                            .border(1.dp, RgeIdeColors.BorderAccent, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
 

@@ -84,6 +84,7 @@ impl EditorHistory {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct EntityPatch {
     pub name: Option<String>,
+    pub parent_id: Option<String>,
     pub active: Option<bool>,
     pub tags: Option<Vec<String>>,
     pub position: Option<[f32; 2]>,
@@ -95,6 +96,8 @@ pub struct EntityPatch {
     pub sprite_z_index: Option<i32>,
     pub sprite_flip_x: Option<bool>,
     pub sprite_flip_y: Option<bool>,
+    pub sprite_animation: Option<serde_json::Value>,
+    pub clear_sprite_animation: Option<bool>,
     pub remove_sprite: Option<bool>,
     pub physics_body_type: Option<BodyType>,
     pub physics_fixed_rotation: Option<bool>,
@@ -524,6 +527,15 @@ impl EditorSession {
                 entity.name = trimmed.to_string();
             }
         }
+        if let Some(parent_id) = patch.parent_id {
+            let trimmed = parent_id.trim();
+            if trimmed.is_empty() {
+                entity.parent_id = None;
+            } else if trimmed != entity_id && scene_before.entities.iter().any(|e| e.id == trimmed)
+            {
+                entity.parent_id = Some(trimmed.to_string());
+            }
+        }
         if let Some(active) = patch.active {
             entity.active = active;
         }
@@ -554,6 +566,8 @@ impl EditorSession {
             || patch.sprite_z_index.is_some()
             || patch.sprite_flip_x.is_some()
             || patch.sprite_flip_y.is_some()
+            || patch.sprite_animation.is_some()
+            || patch.clear_sprite_animation == Some(true)
         {
             let sprite = entity.sprite.get_or_insert_with(|| Sprite {
                 asset_path: patch
@@ -588,6 +602,11 @@ impl EditorSession {
             }
             if let Some(fy) = patch.sprite_flip_y {
                 sprite.flip_y = fy;
+            }
+            if patch.clear_sprite_animation == Some(true) {
+                sprite.animation = None;
+            } else if let Some(anim) = patch.sprite_animation {
+                sprite.animation = Some(anim);
             }
         }
 

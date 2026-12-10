@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "name": "Starter Platformer",
+  "starting_scene": "scenes/level_1.json",
+  "orientation": "diagonal",
+  "virtual_resolution": { "width": 1280, "height": 720 },
+  "coordinate_system": "y_up_right_handed",
+  "pixels_per_meter": 64.0,
+  "default_gravity": [0.0, -9.81],
+  "fixed_timestep_hz": 60,
+  "collision_layers": {},
+  "input_actions": {}
+}

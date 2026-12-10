@@ -1,0 +1,14 @@
+{
+  "test_id": "smoke_jump",
+  "scene": "scenes/level_1.json",
+  "fixed_dt_hz": 60,
+  "max_ticks": 180,
+  "steps": [
+    { "at_tick": 0, "input": { "action": "move_right", "state": "press" } },
+    { "at_tick": 15, "input": { "action": "jump", "state": "press" } }
+  ],
+  "assertions": [
+    { "type": "no_script_errors" },
+    { "type": "entity_moved_beyond", "entity_id": "ent_player", "axis": "x", "min_value": 200.0 }
+  ]
+}

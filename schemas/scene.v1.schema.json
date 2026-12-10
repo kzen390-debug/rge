@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rge.dev/schemas/scene.v1.schema.json",
+  "title": "RGE Scene v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scene_id",
+    "name",
+    "background_color",
+    "camera",
+    "render_layers",
+    "entities"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "scene_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$" },
+    "name": { "type": "string", "minLength": 1 },
+    "gravity_override": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "array", "prefixItems": [{ "type": "number" }, { "type": "number" }], "minItems": 2, "maxItems": 2 }
+      ]
+    },
+    "background_color": {
+      "type": "array",
+      "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "camera": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position", "zoom"],
+      "properties": {
+        "position": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "zoom": { "type": "number", "exclusiveMinimum": 0 },
+        "follow_entity_id": { "type": ["string", "null"] },
+        "follow_smoothing": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "bounds": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["min", "max"],
+              "properties": {
+                "min": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                "max": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "render_layers": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+    "entities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "active", "tags", "transform"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$" },
+          "name": { "type": "string", "minLength": 1 },
+          "parent_id": { "type": ["string", "null"] },
+          "active": { "type": "boolean" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "transform": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["position", "rotation_deg", "scale"],
+            "properties": {
+              "position": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+              "rotation_deg": { "type": "number" },
+              "scale": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+            }
+          },
+          "sprite": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["asset_path", "size", "layer", "z_index"],
+            "properties": {
+              "asset_path": { "type": "string", "pattern": "^assets/sprites/.+$" },
+              "size": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0 }, "minItems": 2, "maxItems": 2 },
+              "tint": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1 }, "minItems": 4, "maxItems": 4 },
+              "layer": { "type": "string" },
+              "z_index": { "type": "integer" },
+              "flip_x": { "type": "boolean" },
+              "flip_y": { "type": "boolean" },
+              "animation": { "type": ["object", "null"] }
+            }
+          },
+          "physics": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["body_type", "collider"],
+            "properties": {
+              "body_type": { "type": "string", "enum": ["static", "dynamic", "kinematic"] },
+              "fixed_rotation": { "type": "boolean" },
+              "gravity_scale": { "type": "number" },
+              "linear_damping": { "type": "number", "minimum": 0 },
+              "collider": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["shape", "is_sensor", "layer_bit", "mask_bits"],
+                "properties": {
+                  "shape": { "type": "object", "required": ["type"] },
+                  "offset": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                  "is_sensor": { "type": "boolean" },
+                  "friction": { "type": "number", "minimum": 0 },
+                  "restitution": { "type": "number", "minimum": 0 },
+                  "density": { "type": "number", "exclusiveMinimum": 0 },
+                  "layer_bit": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                  "mask_bits": { "type": "integer", "minimum": 0, "maximum": 65535 }
+                }
+              }
+            }
+          },
+          "audio_sources": { "type": "array", "items": { "type": "object" } },
+          "scripts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "enabled"],
+              "properties": {
+                "path": { "type": "string", "pattern": "^scripts/.+\\.rhai$" },
+                "enabled": { "type": "boolean" },
+                "properties": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

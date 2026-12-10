@@ -1,0 +1,10 @@
+{
+  "magic": "WRONG_MAGIC",
+  "format_version": 1,
+  "min_engine_version": "0.1.0",
+  "project_id": "550e8400-e29b-41d4-a716-446655440000",
+  "created_utc": "2026-12-10T06:00:00Z",
+  "modified_utc": "2026-12-10T06:15:00Z",
+  "entry_project_file": "project.json",
+  "sha256_entries": {}
+}

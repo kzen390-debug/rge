@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "scene_id": "level_1",
+  "name": "Level 1",
+  "gravity_override": null,
+  "background_color": [0.08, 0.1, 0.14, 1.0],
+  "camera": { "position": [0.0, 0.0], "zoom": 0.0 },
+  "render_layers": ["world"],
+  "entities": []
+}

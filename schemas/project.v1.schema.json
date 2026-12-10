@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rge.dev/schemas/project.v1.schema.json",
+  "title": "RGE Project Config v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "name",
+    "starting_scene",
+    "orientation",
+    "virtual_resolution",
+    "coordinate_system",
+    "pixels_per_meter",
+    "default_gravity",
+    "fixed_timestep_hz",
+    "collision_layers",
+    "input_actions"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "starting_scene": { "type": "string", "pattern": "^scenes/[a-zA-Z0-9_\\-/]+\\.json$" },
+    "orientation": { "type": "string", "enum": ["landscape", "portrait"] },
+    "virtual_resolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 160, "maximum": 3840 },
+        "height": { "type": "integer", "minimum": 160, "maximum": 3840 }
+      }
+    },
+    "coordinate_system": { "type": "string", "const": "y_up_right_handed" },
+    "pixels_per_meter": { "type": "number", "exclusiveMinimum": 0 },
+    "default_gravity": {
+      "type": "array",
+      "prefixItems": [{ "type": "number" }, { "type": "number" }],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "fixed_timestep_hz": { "type": "integer", "minimum": 30, "maximum": 240 },
+    "collision_layers": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "input_actions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["virtual_control"],
+        "properties": {
+          "virtual_control": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rge.dev/schemas/manifest.v1.schema.json",
+  "title": "RGE Archive Manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "magic",
+    "format_version",
+    "min_engine_version",
+    "project_id",
+    "created_utc",
+    "modified_utc",
+    "entry_project_file",
+    "sha256_entries"
+  ],
+  "properties": {
+    "magic": { "type": "string", "const": "RGE_ARCHIVE_V1" },
+    "format_version": { "type": "integer", "const": 1 },
+    "min_engine_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "project_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "created_utc": { "type": "string", "minLength": 10 },
+    "modified_utc": { "type": "string", "minLength": 10 },
+    "entry_project_file": { "type": "string", "const": "project.json" },
+    "sha256_entries": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+    }
+  }
+}

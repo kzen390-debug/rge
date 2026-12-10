@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "scene_id": "level_1",
+  "name": "Level 1",
+  "gravity_override": null,
+  "background_color": [0.08, 0.1, 0.14, 1.0],
+  "camera": {
+    "position": [0.0, 0.0],
+    "zoom": 1.0,
+    "follow_entity_id": "ent_player",
+    "follow_smoothing": 0.15,
+    "bounds": null
+  },
+  "render_layers": ["background", "world", "actors", "ui"],
+  "entities": [
+    {
+      "id": "ent_player",
+      "name": "Player",
+      "parent_id": null,
+      "active": true,
+      "tags": ["player"],
+      "transform": { "position": [128.0, 256.0], "rotation_deg": 0.0, "scale": [1.0, 1.0] },
+      "sprite": {
+        "asset_path": "assets/sprites/hero.png",
+        "size": [48.0, 64.0],
+        "tint": [1.0, 1.0, 1.0, 1.0],
+        "layer": "actors",
+        "z_index": 10,
+        "flip_x": false,
+        "flip_y": false,
+        "animation": null
+      },
+      "physics": {
+        "body_type": "dynamic",
+        "fixed_rotation": true,
+        "gravity_scale": 1.0,
+        "linear_damping": 0.1,
+        "collider": {
+          "shape": { "type": "box", "half_extents": [20.0, 30.0] },
+          "offset": [0.0, 0.0],
+          "is_sensor": false,
+          "friction": 0.4,
+          "restitution": 0.0,
+          "density": 1.0,
+          "layer_bit": 1,
+          "mask_bits": 7
+        }
+      },
+      "audio_sources": [],
+      "scripts": [
+        { "path": "scripts/player_controller.rhai", "enabled": true, "properties": { "move_speed": 260.0 } }
+      ]
+    }
+  ]
+}

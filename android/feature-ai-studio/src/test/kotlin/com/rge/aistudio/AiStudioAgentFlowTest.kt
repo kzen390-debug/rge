@@ -32,7 +32,7 @@ private class ToolEmittingAdapter(
 ) : AiProviderAdapter {
     override val kind: AiProviderKind = AiProviderKind.OLLAMA_LOCAL
 
-    override suspend fun fetchFreeModels(): List<AiModelDescriptor> = listOf(
+    override suspend fun discoverFreeModels(): List<AiModelDescriptor> = listOf(
         AiModelDescriptor(
             id = "qwen2.5-coder:7b",
             name = "Qwen 2.5 Coder 7B (Local)",
@@ -102,7 +102,7 @@ class AiStudioAgentFlowTest {
         val controller = AiStudioController(
             router = router,
             repository = repo,
-            scope = this,
+            scope = backgroundScope,
             snapshotProvider = { gateway.getProjectSnapshot() },
             agentGateway = gateway,
         )

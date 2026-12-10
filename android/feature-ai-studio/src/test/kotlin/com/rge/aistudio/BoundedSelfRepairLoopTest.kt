@@ -41,7 +41,7 @@ private class ScriptedRepairAdapter(
         expiresAtEpochMs = Long.MAX_VALUE,
     )
 
-    override suspend fun fetchFreeModels(): List<AiModelDescriptor> = listOf(model)
+    override suspend fun discoverFreeModels(): List<AiModelDescriptor> = listOf(model)
     override suspend fun fetchQuota(): QuotaSnapshot = QuotaSnapshot(
         provider = AiProviderKind.OLLAMA_LOCAL,
         isFreeTier = true,

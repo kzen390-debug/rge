@@ -22,7 +22,7 @@ object LocalNetworkGuard {
         val host = uri.host?.lowercase()?.trim('[', ']') ?: return false
         if (host.isEmpty()) return false
 
-        if (host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1") {
+        if (host == "localhost" || host == "localhost.localdomain" || host == "ip6-localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1") {
             return true
         }
 

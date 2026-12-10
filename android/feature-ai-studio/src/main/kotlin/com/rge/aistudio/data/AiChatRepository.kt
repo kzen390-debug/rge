@@ -1,5 +1,6 @@
 package com.rge.aistudio.data
 
+import android.content.Context
 import com.rge.aistudio.context.SecretRedactor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -141,6 +142,11 @@ class RoomAiChatRepository(
                 createdAtEpochMs = clockMs(),
             ),
         )
+    }
+
+    companion object {
+        fun create(context: Context): AiChatRepository =
+            RoomAiChatRepository(AiStudioDatabase.getInstance(context.applicationContext).dao())
     }
 }
 

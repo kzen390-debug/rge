@@ -44,7 +44,6 @@ import com.rge.ai.security.TinkCredentialVault
 import com.rge.aistudio.agent.GatewayMutationResult
 import com.rge.aistudio.agent.ProjectAgentGateway
 import com.rge.aistudio.context.ProjectContextSnapshot
-import com.rge.aistudio.data.AiStudioDatabase
 import com.rge.aistudio.data.RoomAiChatRepository
 import com.rge.aistudio.ui.AiStudioController
 import com.rge.aistudio.ui.AiStudioSheet
@@ -94,15 +93,14 @@ private fun RgeVisualEditorScreen(
     val aiStudioController = remember(controller) {
         val vault = TinkCredentialVault(context.applicationContext)
         val router = AiRouterService(vault = vault)
-        val db = AiStudioDatabase.getInstance(context.applicationContext)
-        val repo = RoomAiChatRepository(db.dao())
+        val repo = RoomAiChatRepository.create(context.applicationContext)
 
         val snapshotFn: () -> ProjectContextSnapshot = {
             val snap = editor.snapshot
             val selectedId = snap.selectedEntityId
             ProjectContextSnapshot(
                 projectName = snap.projectName,
-                activeScene = snap.activeScene,
+                activeScene = snap.activeScenePath.ifEmpty { snap.activeSceneName },
                 editorStateJson = controller.getEditorStateJson(),
                 selectedEntityDetailJson = if (selectedId.isNullOrEmpty()) "null" else controller.getEntityDetailJson(selectedId),
                 projectAssetsJson = controller.getProjectAssetsJson(),
@@ -320,7 +318,7 @@ private fun RgeVisualEditorScreen(
                 editor.statusBanner?.let { banner ->
                     Text(
                         text = banner,
-                        color = Color.White,
+                        color = Color(0xFFFFFFFF),
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier
                             .align(Alignment.TopCenter)

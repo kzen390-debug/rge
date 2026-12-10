@@ -133,7 +133,7 @@ class AiStudioController(
                 }
             }
 
-            refreshCatalogAndQuota(forceRefresh = false)
+            refreshCatalogAndQuotaInternal(forceRefresh = false)
         }
     }
 
@@ -232,35 +232,39 @@ class AiStudioController(
 
     fun refreshCatalogAndQuota(forceRefresh: Boolean = true) {
         scope.launch {
-            val provider = _uiState.value.activeProvider
-            _uiState.update { it.copy(isLoadingModels = true, errorMessage = null) }
-            val models = runCatching {
-                router.discoverFreeModels(provider = provider, forceRefresh = forceRefresh)
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isLoadingModels = false,
-                        errorMessage = err.message ?: "Failed to load free model catalog",
-                    )
-                }
-            }.getOrNull() ?: return@launch
+            refreshCatalogAndQuotaInternal(forceRefresh = forceRefresh)
+        }
+    }
 
-            val quota = runCatching { router.fetchQuota(provider = provider) }.getOrNull()
-            val currentSelected = _uiState.value.selectedModelId
-            val resolvedSelected = if (models.any { it.id == currentSelected }) {
-                currentSelected
-            } else {
-                models.firstOrNull()?.id.orEmpty()
-            }
-
+    private suspend fun refreshCatalogAndQuotaInternal(forceRefresh: Boolean) {
+        val provider = _uiState.value.activeProvider
+        _uiState.update { it.copy(isLoadingModels = true, errorMessage = null) }
+        val models = runCatching {
+            router.discoverFreeModels(provider = provider, forceRefresh = forceRefresh)
+        }.onFailure { err ->
             _uiState.update {
                 it.copy(
-                    availableModels = models,
-                    selectedModelId = resolvedSelected,
-                    quota = quota,
                     isLoadingModels = false,
+                    errorMessage = err.message ?: "Failed to load free model catalog",
                 )
             }
+        }.getOrNull() ?: return
+
+        val quota = runCatching { router.fetchQuota(provider = provider) }.getOrNull()
+        val currentSelected = _uiState.value.selectedModelId
+        val resolvedSelected = if (models.any { it.id == currentSelected }) {
+            currentSelected
+        } else {
+            models.firstOrNull()?.id.orEmpty()
+        }
+
+        _uiState.update {
+            it.copy(
+                availableModels = models,
+                selectedModelId = resolvedSelected,
+                quota = quota,
+                isLoadingModels = false,
+            )
         }
     }
 

@@ -91,9 +91,10 @@ class AiStudioAgentFlowTest {
             override fun updateEntityJson(entityId: String, patchJson: String) = GatewayMutationResult(true, "ok")
             override fun deleteEntity(entityId: String) = GatewayMutationResult(true, "ok")
             override fun updateScriptSource(path: String, source: String) = GatewayMutationResult(true, "ok")
-            override fun exportProjectCheckpointBytes(): ByteArray = createdEntities.joinToString(",").toByteArray()
+            override fun exportProjectCheckpointBytes(): ByteArray =
+                ("entities:" + createdEntities.joinToString(",")).toByteArray(Charsets.UTF_8)
             override fun restoreProjectCheckpointBytes(archiveBytes: ByteArray): Boolean {
-                val raw = archiveBytes.toString(Charsets.UTF_8)
+                val raw = archiveBytes.toString(Charsets.UTF_8).removePrefix("entities:")
                 createdEntities = if (raw.isEmpty()) mutableListOf() else raw.split(",").toMutableList()
                 return true
             }

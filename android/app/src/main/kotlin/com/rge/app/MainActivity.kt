@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +39,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.rge.ai.AiRouterService
+import com.rge.ai.security.TinkCredentialVault
+import com.rge.aistudio.context.ProjectContextSnapshot
+import com.rge.aistudio.data.AiStudioDatabase
+import com.rge.aistudio.data.RoomAiChatRepository
+import com.rge.aistudio.ui.AiStudioController
+import com.rge.aistudio.ui.AiStudioSheet
 import com.rge.app.editor.EditorBottomDrawer
 import com.rge.app.editor.EditorStateHolder
 import com.rge.app.editor.EditorTool
@@ -73,8 +83,39 @@ private fun RgeVisualEditorScreen(
     onEditorReady: (EditorStateHolder) -> Unit,
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val controller = remember { RgeEngineController() }
     val editor = remember(controller) { EditorStateHolder(context.applicationContext, controller) }
+    var showAiStudio by remember { mutableStateOf(false) }
+
+    val aiStudioController = remember(controller) {
+        val vault = TinkCredentialVault(context.applicationContext)
+        val router = AiRouterService(vault = vault)
+        val db = AiStudioDatabase.getInstance(context.applicationContext)
+        val repo = RoomAiChatRepository(db.dao())
+        AiStudioController(
+            router = router,
+            repository = repo,
+            scope = coroutineScope,
+            snapshotProvider = {
+                val snap = editor.snapshot
+                val selectedId = snap.selectedEntityId
+                ProjectContextSnapshot(
+                    projectName = snap.projectName,
+                    activeScene = snap.activeScene,
+                    editorStateJson = controller.editorStateJson(),
+                    selectedEntityDetailJson = if (selectedId.isNullOrEmpty()) "null" else controller.entityDetailJson(selectedId),
+                    projectAssetsJson = controller.projectAssetsJson(),
+                    scriptLogsJson = controller.scriptLogsJson(),
+                    engineStatsJson = controller.statsJson(),
+                )
+            },
+        )
+    }
+
+    LaunchedEffect(editor.snapshot.projectName) {
+        aiStudioController.initialize(editor.snapshot.projectName.ifBlank { "Untitled" })
+    }
 
     DisposableEffect(editor) {
         onEditorReady(editor)
@@ -157,85 +198,108 @@ private fun RgeVisualEditorScreen(
         else -> ViewportInteractionMode.SELECT_AND_MOVE
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        EditorTopBar(
-            editor = editor,
-            onOpenProject = { openProjectLauncher.launch(arrayOf("*/*")) },
-            onExportProject = {
-                val safeName = snap.projectName
-                    .lowercase()
-                    .replace(Regex("[^a-z0-9_-]"), "_")
-                    .ifEmpty { "project" }
-                exportProjectLauncher.launch("$safeName.rge")
-            },
-        )
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            RgeViewport(
-                controller = controller,
-                modifier = Modifier.fillMaxSize(),
-                interactionMode = viewportMode,
-                onStatsUpdated = { currentFps, statsJson ->
-                    editor.onFrameStats(currentFps, statsJson)
-                },
-                onEditorChanged = {
-                    editor.refreshAll()
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            EditorTopBar(
+                editor = editor,
+                onOpenProject = { openProjectLauncher.launch(arrayOf("*/*")) },
+                onExportProject = {
+                    val safeName = snap.projectName
+                        .lowercase()
+                        .replace(Regex("[^a-z0-9_-]"), "_")
+                        .ifEmpty { "project" }
+                    exportProjectLauncher.launch("$safeName.rge")
                 },
             )
 
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                RgeViewport(
+                    controller = controller,
+                    modifier = Modifier.fillMaxSize(),
+                    interactionMode = viewportMode,
+                    onStatsUpdated = { currentFps, statsJson ->
+                        editor.onFrameStats(currentFps, statsJson)
+                    },
+                    onEditorChanged = {
+                        editor.refreshAll()
+                    },
+                )
+
+                if (!snap.playMode) {
+                    EditorToolRail(
+                        editor = editor,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp),
+                    )
+
+                    Button(
+                        onClick = { showAiStudio = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xDD0284C7),
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp),
+                    ) {
+                        Text("AI Studio")
+                    }
+                }
+
+                editor.statusBanner?.let { banner ->
+                    Text(
+                        text = banner,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                            .background(Color(0xDD0284C7), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+
+                if (snap.playMode && editor.showVirtualPad) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        VirtualPadButton(label = "◀", action = "move_left", controller = controller)
+                        VirtualPadButton(label = "▶", action = "move_right", controller = controller)
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(24.dp),
+                    ) {
+                        VirtualPadButton(label = "JUMP", action = "jump", controller = controller)
+                    }
+                }
+            }
+
             if (!snap.playMode) {
-                EditorToolRail(
+                EditorBottomDrawer(
                     editor = editor,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp),
+                    onImportAsset = {
+                        importAssetLauncher.launch(arrayOf("image/png", "image/webp", "audio/wav", "audio/x-wav"))
+                    },
                 )
-            }
-
-            editor.statusBanner?.let { banner ->
-                Text(
-                    text = banner,
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 10.dp)
-                        .background(Color(0xDD0284C7), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
-
-            if (snap.playMode && editor.showVirtualPad) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    VirtualPadButton(label = "◀", action = "move_left", controller = controller)
-                    VirtualPadButton(label = "▶", action = "move_right", controller = controller)
-                }
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(24.dp),
-                ) {
-                    VirtualPadButton(label = "JUMP", action = "jump", controller = controller)
-                }
             }
         }
 
-        if (!snap.playMode) {
-            EditorBottomDrawer(
-                editor = editor,
-                onImportAsset = {
-                    importAssetLauncher.launch(arrayOf("image/png", "image/webp", "audio/wav", "audio/x-wav"))
-                },
+        if (showAiStudio) {
+            AiStudioSheet(
+                controller = aiStudioController,
+                onClose = { showAiStudio = false },
+                modifier = Modifier.fillMaxSize(),
             )
         }
     }

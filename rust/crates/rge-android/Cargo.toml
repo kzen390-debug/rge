@@ -1,0 +1,18 @@
+[package]
+name = "rge-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Android JNI bridge hosting RGE runtime and wgpu SurfaceView lifecycle"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni.workspace = true
+raw-window-handle.workspace = true
+rge-core = { path = "../rge-core" }
+rge-format = { path = "../rge-format" }
+rge-renderer = { path = "../rge-renderer" }
+serde_json.workspace = true

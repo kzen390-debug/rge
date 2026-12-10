@@ -1,0 +1,18 @@
+[package]
+name = "rge-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "wgpu 2D sprite batching renderer (Vulkan primary, GLES3 fallback) and offscreen PNG capture for RGE"
+
+[dependencies]
+bytemuck.workspace = true
+png.workspace = true
+pollster.workspace = true
+raw-window-handle.workspace = true
+rge-animation = { path = "../rge-animation" }
+rge-core = { path = "../rge-core" }
+rge-format = { path = "../rge-format" }
+thiserror.workspace = true
+wgpu.workspace = true

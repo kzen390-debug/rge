@@ -381,10 +381,11 @@ where
     let ptr = handle as *const EngineHandle;
     // Safety: `handle` was created by `Box::into_raw` in `nativeCreateEngine`.
     let engine = unsafe { &*ptr };
-    match engine.runtime.lock() {
-        Ok(mut guard) => f(&mut guard),
-        Err(_) => default,
-    }
+    let Ok(mut guard) = engine.runtime.lock() else {
+        return default;
+    };
+    // Never allow a Rust panic to unwind across the `extern "system"` JNI FFI boundary (UB).
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut guard))).unwrap_or(default)
 }
 
 fn to_jstring(env: &JNIEnv<'_>, text: String) -> jstring {
@@ -413,11 +414,13 @@ pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeDestroyEngine(
     if handle == 0 {
         return;
     }
-    // Safety: Reclaims ownership of the pointer created by `nativeCreateEngine`.
-    let boxed = unsafe { Box::from_raw(handle as *mut EngineHandle) };
-    if let Ok(mut rt) = boxed.runtime.lock() {
-        rt.on_surface_destroyed();
-    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Safety: Reclaims ownership of the pointer created by `nativeCreateEngine`.
+        let boxed = unsafe { Box::from_raw(handle as *mut EngineHandle) };
+        if let Ok(mut rt) = boxed.runtime.lock() {
+            rt.on_surface_destroyed();
+        };
+    }));
 }
 
 #[no_mangle]
@@ -1023,5 +1026,28 @@ mod tests {
         assert_eq!(test_report["results"][0]["test_id"], "smoke_jump");
 
         rt.on_surface_destroyed();
+    }
+
+    #[test]
+    fn jni_handle_catches_panic_without_unwinding_and_rejects_null_handle() {
+        // Null handle returns default without dereferencing.
+        assert_eq!(with_handle(0, -1, |_| 42), -1);
+
+        let boxed = Box::new(EngineHandle {
+            runtime: Mutex::new(EngineRuntime::new()),
+        });
+        let handle = Box::into_raw(boxed) as jlong;
+
+        // Panic inside callback must be caught at the JNI boundary and return the fallback value.
+        let result = with_handle(handle, "safe_fallback".to_string(), |_| {
+            panic!("simulated unexpected native panic");
+        });
+        assert_eq!(result, "safe_fallback");
+
+        // Clean up handle safely even after a poisoned mutex.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let reclaimed = unsafe { Box::from_raw(handle as *mut EngineHandle) };
+            drop(reclaimed);
+        }));
     }
 }

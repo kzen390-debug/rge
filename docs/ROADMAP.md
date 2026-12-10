@@ -1,15 +1,15 @@
-# RGE Development Roadmap
+# RGE Implementation Roadmap
 
-- **Phase 0:** Requirements, JSON Schemas, ADRs, Rust Workspace & CI *(Complete)*
-- **Phase 1:** `rge-format` Crate, Secure ZIP I/O, Validation, Migrations & `rge-cli`
-- **Phase 2:** Native Android Rendering (`wgpu` Vulkan/GLES3, Compose `SurfaceView`/JNI, `cargo-ndk`, 16 KB alignment)
-- **Phase 3:** Deterministic 2D Physics (`rapier2d` `enhanced-determinism`, fixed timestep, layers/masks)
-- **Phase 4:** Sandboxed Rhai Scripting, Virtual Input & AAudio
-- **Phase 5:** Mobile-First Visual Editor (Compose, Touch Gizmos, Inspector, Assets, Undo/Redo, Autosave)
-- **Phase 6:** Deterministic Testing Infrastructure (`rge-testkit`, perceptual visual diff, `rge-cli test`)
-- **Phase 7:** Free-Only AI Infrastructure (`FreeModelPolicy`, OpenRouter + Ollama adapters, Tink+Keystore)
-- **Phase 8:** Conversational AI Studio UI, Room Persistence & Context Builder
-- **Phase 9:** AI Project Agent, Staged Tools, Checkpoints & Diff Approval
-- **Phase 10:** Automated AI Testing & Bounded 3-Attempt Self-Repair
-- **Phase 11:** Security Hardening, Threat-Model Suite & Crash Recovery
-- **Phase 12:** Real-Device Performance Validation, Starter Games & Signed v1.0.0 Release
+- **Phase 0:** Repo Skeleton, ADRs, Schemas & CI Baseline — **Complete**
+- **Phase 1:** `.rge` Format Crate, Validator & CLI — **Complete**
+- **Phase 2:** Headless Core, 2D Renderer (`wgpu`), Audio (`kira`) & Android Viewport — **Complete**
+- **Phase 3:** `rapier2d` Physics & Deterministic Fixed-Timestep Loop — **Complete**
+- **Phase 4:** Sandboxed Rhai Scripting & Gameplay API — **Complete**
+- **Phase 5:** Visual Editor UI & Live Play/Stop Workflow — **Complete**
+- **Phase 6:** Deterministic Automated Testing (`rge-testkit`) — **Complete**
+- **Phase 7:** Strictly Free AI Provider Layer (`:core-ai`) — **Complete**
+- **Phase 8:** RGE AI Studio Chat & Context Engine (`:feature-ai-studio`) — **Complete**
+- **Phase 9:** Agentic Project Editing, Staged Diffs & 1-Tap Checkpoints — **Complete**
+- **Phase 10:** Test-Driven Bounded Self-Repair & Verification Badges — **Complete**
+- **Phase 11:** Security Hardening, Threat-Model Suite & Crash Recovery — **Complete**
+- **Phase 12:** Real-Device Performance Validation, Starter Games & Signed v1.0.0 Release — **Next**

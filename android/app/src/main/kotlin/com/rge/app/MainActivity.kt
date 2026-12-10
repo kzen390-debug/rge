@@ -78,6 +78,14 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         activeEditor?.saveAutosaveNow()
     }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            activeEditor?.saveAutosaveNow()
+            activeEditor?.markCleanShutdown()
+        }
+        super.onDestroy()
+    }
 }
 
 @Composable
@@ -318,7 +326,7 @@ private fun RgeVisualEditorScreen(
                 editor.statusBanner?.let { banner ->
                     Text(
                         text = banner,
-                        color = Color(0xFFFFFFFF),
+                        color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier
                             .align(Alignment.TopCenter)

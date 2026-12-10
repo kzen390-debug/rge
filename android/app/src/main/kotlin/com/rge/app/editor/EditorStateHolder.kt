@@ -5,10 +5,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.rge.aistudio.recovery.AtomicProjectStore
+import com.rge.aistudio.recovery.RecoveryOutcome
 import com.rge.bridge.RgeEngineController
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 
 /**
  * Coordinates Compose editor state, native Rust engine mutations, atomic autosave,
@@ -18,8 +19,9 @@ class EditorStateHolder(
     private val context: Context,
     val controller: RgeEngineController,
 ) {
-    private val autosaveFile = File(context.filesDir, "autosave.rge")
-    private val autosaveTmpFile = File(context.filesDir, "autosave.rge.tmp")
+    private val projectStore = AtomicProjectStore(context.filesDir)
+    var wasUncleanShutdown by mutableStateOf(false)
+        private set
 
     var snapshot by mutableStateOf(EditorSnapshot())
         private set
@@ -54,23 +56,38 @@ class EditorStateHolder(
     }
 
     private fun loadInitialProject() {
-        val loadedFromAutosave = if (autosaveFile.exists() && autosaveFile.length() > 0L) {
-            val bytes = runCatching { autosaveFile.readBytes() }.getOrNull()
-            if (bytes != null) {
-                val res = JSONObject(controller.loadProjectBytes(bytes))
-                res.optBoolean("ok", false)
-            } else {
-                false
-            }
-        } else {
-            false
+        val sessionStatus = projectStore.beginSession()
+        wasUncleanShutdown = sessionStatus.uncleanPreviousShutdown
+
+        val outcome = projectStore.recoverProject(sessionStatus) { bytes ->
+            runCatching {
+                JSONObject(controller.loadProjectBytes(bytes)).optBoolean("ok", false)
+            }.getOrDefault(false)
         }
 
-        if (!loadedFromAutosave) {
-            loadStarterProject()
-        } else {
-            statusBanner = "Recovered autosaved project"
-            refreshAll()
+        when (outcome) {
+            is RecoveryOutcome.RecoveredPrimary -> {
+                statusBanner = if (outcome.afterUncleanShutdown) {
+                    "Recovered autosave after unexpected shutdown"
+                } else {
+                    "Recovered autosaved project"
+                }
+                refreshAll()
+            }
+            is RecoveryOutcome.RecoveredBackup -> {
+                statusBanner = "Primary autosave was corrupt (quarantined) — restored previous backup"
+                refreshAll()
+            }
+            is RecoveryOutcome.SafeModeStarterFallback -> {
+                loadStarterProject()
+                statusBanner = "Safe mode: repeated crashes detected (${outcome.consecutiveCrashes}x) — loaded starter project"
+            }
+            is RecoveryOutcome.StarterFallback -> {
+                loadStarterProject()
+                if (outcome.hadCorruptAutosave) {
+                    statusBanner = "Corrupt autosave quarantined — loaded starter project"
+                }
+            }
         }
     }
 
@@ -247,14 +264,15 @@ class EditorStateHolder(
         return bytes
     }
 
-    /** Atomically writes the authored project snapshot to `filesDir/autosave.rge`. */
+    /** Atomically writes the authored project snapshot via `fsync` + rotating backup swap. */
     fun saveAutosaveNow(): Boolean {
         val bytes = controller.exportProjectBytes() ?: return false
-        return runCatching {
-            autosaveTmpFile.writeBytes(bytes)
-            if (autosaveFile.exists()) autosaveFile.delete()
-            autosaveTmpFile.renameTo(autosaveFile)
-        }.getOrDefault(false)
+        return projectStore.saveAtomic(bytes)
+    }
+
+    /** Clears the crash-detection sentinel on clean exit. */
+    fun markCleanShutdown() {
+        projectStore.markCleanShutdown()
     }
 
     fun clearStatusBanner() {

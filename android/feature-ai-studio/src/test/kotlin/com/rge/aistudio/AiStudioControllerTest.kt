@@ -17,7 +17,7 @@ import com.rge.aistudio.ui.AiStudioMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -97,17 +97,17 @@ class AiStudioControllerTest {
         )
 
         controller.initialize("Starter Platformer")
-        advanceUntilIdle()
+        runCurrent()
 
         // Sending before consent opens the privacy consent dialog and persists nothing yet.
         controller.sendPrompt("How do I add a coin? key=sk-or-v1-leakedkey1234567890")
-        advanceUntilIdle()
+        runCurrent()
         assertTrue(controller.uiState.value.showPrivacyConsentDialog)
         assertTrue(controller.uiState.value.messages.isEmpty())
 
         // Granting consent automatically resumes the pending prompt, redacts secrets, and streams reply.
         controller.grantCloudPrivacyConsentAndResume()
-        advanceUntilIdle()
+        runCurrent()
 
         val state = controller.uiState.value
         assertFalse(state.showPrivacyConsentDialog)
@@ -145,11 +145,11 @@ class AiStudioControllerTest {
         )
 
         controller.initialize("Offline Game")
-        advanceUntilIdle()
+        runCurrent()
 
         controller.setMode(AiStudioMode.PLAN)
         controller.sendPrompt("Plan jump physics")
-        advanceUntilIdle()
+        runCurrent()
 
         val state = controller.uiState.value
         assertEquals(AiStudioMode.PLAN, state.mode)

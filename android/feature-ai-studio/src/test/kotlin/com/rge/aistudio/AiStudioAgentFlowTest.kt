@@ -19,7 +19,7 @@ import com.rge.aistudio.ui.AiStudioMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -109,10 +109,10 @@ class AiStudioAgentFlowTest {
         )
 
         controller.initialize("Demo")
-        advanceUntilIdle()
+        runCurrent()
         controller.setMode(AiStudioMode.BUILD)
         controller.sendPrompt("Add a Coin entity")
-        advanceUntilIdle()
+        runCurrent()
 
         // Staged, not yet applied
         assertNotNull(controller.uiState.value.pendingChangeSet)
@@ -120,7 +120,7 @@ class AiStudioAgentFlowTest {
 
         // Approve & apply
         controller.approvePendingChanges()
-        advanceUntilIdle()
+        runCurrent()
         assertNull(controller.uiState.value.pendingChangeSet)
         assertEquals(listOf("Coin"), createdEntities)
         assertEquals(1, controller.uiState.value.checkpoints.size)
@@ -128,7 +128,7 @@ class AiStudioAgentFlowTest {
         // Rollback to pre-change checkpoint
         val cpId = controller.uiState.value.checkpoints.first().id
         controller.rollbackToCheckpoint(cpId)
-        advanceUntilIdle()
+        runCurrent()
         assertTrue(createdEntities.isEmpty())
     }
 }

@@ -1,0 +1,1 @@
+-keep class com.rge.bridge.RgeNativeBridge { *; }

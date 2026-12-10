@@ -53,11 +53,13 @@ import com.rge.aistudio.agent.ProjectCheckpointSummary
 import com.rge.aistudio.agent.StagedChangeSet
 import com.rge.aistudio.agent.StagedOpKind
 import com.rge.aistudio.data.AiMessageEntity
+import com.rge.aistudio.testing.VerificationBadge
 
 /**
  * Full-screen / overlay conversational AI Studio UI for RGE.
  * Enforces strict zero-cost model visibility, transparent quota status, mode selection,
- * explicit cloud privacy consent, staged diff approval, and 1-tap pre-change checkpoint rollback.
+ * explicit cloud privacy consent, staged diff approval, 1-tap pre-change checkpoint rollback,
+ * and 7-state evidence-backed deterministic test / bounded self-repair controls.
  */
 @Composable
 fun AiStudioSheet(
@@ -184,6 +186,13 @@ fun AiStudioSheet(
                 }
             }
 
+            // 7-State Evidence-Backed Verification & Self-Repair Bar
+            VerificationEvidenceBar(
+                state = state,
+                onRunTests = { controller.runDeterministicTests() },
+                onStartRepair = { controller.startBoundedSelfRepair(autoApplyNonDestructive = false) },
+            )
+
             state.errorMessage?.let { err ->
                 Text(
                     text = err,
@@ -237,7 +246,7 @@ fun AiStudioSheet(
                 }
             }
 
-            // Staged Diff Approval Card (Build Mode)
+            // Staged Diff Approval Card (Build Mode / Self-Repair)
             state.pendingChangeSet?.let { changeSet ->
                 StagedDiffApprovalCard(
                     changeSet = changeSet,
@@ -260,7 +269,7 @@ fun AiStudioSheet(
                     placeholder = { Text("Ask RGE AI Studio (${state.mode.displayName} mode)...") },
                     modifier = Modifier.weight(1f),
                     maxLines = 4,
-                    enabled = !state.isStreaming,
+                    enabled = !state.isStreaming && !state.isRepairing,
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 if (state.isStreaming) {
@@ -274,7 +283,7 @@ fun AiStudioSheet(
                             promptText = ""
                             controller.sendPrompt(toSend)
                         },
-                        enabled = promptText.isNotBlank(),
+                        enabled = promptText.isNotBlank() && !state.isRepairing,
                     ) {
                         Text("Send")
                     }
@@ -322,6 +331,88 @@ fun AiStudioSheet(
             },
             onDismiss = { controller.dismissPrivacyConsentDialog() },
         )
+    }
+}
+
+@Composable
+private fun VerificationEvidenceBar(
+    state: AiStudioUiState,
+    onRunTests: () -> Unit,
+    onStartRepair: () -> Unit,
+) {
+    val ev = state.verificationEvidence
+    val badgeBg = when (ev.badge) {
+        VerificationBadge.TEST_PASSED, VerificationBadge.COMPILED_SUCCESSFULLY, VerificationBadge.VALIDATED_SUCCESSFULLY ->
+            Color(0xFF14532D)
+        VerificationBadge.PARTIALLY_PASSED, VerificationBadge.RUNTIME_STARTED ->
+            Color(0xFF713F12)
+        VerificationBadge.FAILED ->
+            Color(0xFF7F1D1D)
+        VerificationBadge.NOT_TESTED ->
+            Color(0xFF334155)
+    }
+    val badgeFg = when (ev.badge) {
+        VerificationBadge.TEST_PASSED, VerificationBadge.COMPILED_SUCCESSFULLY, VerificationBadge.VALIDATED_SUCCESSFULLY ->
+            Color(0xFF86EFAC)
+        VerificationBadge.PARTIALLY_PASSED, VerificationBadge.RUNTIME_STARTED ->
+            Color(0xFFFDE047)
+        VerificationBadge.FAILED ->
+            Color(0xFFFCA5A5)
+        VerificationBadge.NOT_TESTED ->
+            Color(0xFFCBD5E1)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF111827))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = ev.badge.label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = badgeFg,
+                modifier = Modifier
+                    .background(badgeBg, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+            Text(
+                text = if (state.isRepairing) {
+                    "Repairing (${state.repairAttempt}/3 • ${state.repairToolCallsUsed}/20 tools)..."
+                } else {
+                    ev.summary
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF94A3B8),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(
+                onClick = onRunTests,
+                enabled = !state.isRunningTests && !state.isRepairing,
+            ) {
+                Text(if (state.isRunningTests) "Running..." else "Run Tests", color = Color(0xFF38BDF8))
+            }
+            if (ev.canAutoRepair) {
+                TextButton(
+                    onClick = onStartRepair,
+                    enabled = !state.isRepairing && !state.isStreaming,
+                ) {
+                    Text("Repair (3x)", color = Color(0xFFFBBF24))
+                }
+            }
+        }
     }
 }
 

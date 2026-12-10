@@ -24,6 +24,10 @@ import com.rge.aistudio.context.ContextBuilder
 import com.rge.aistudio.context.ProjectContextSnapshot
 import com.rge.aistudio.data.AiChatRepository
 import com.rge.aistudio.data.AiMessageEntity
+import com.rge.aistudio.testing.BoundedSelfRepairLoop
+import com.rge.aistudio.testing.SelfRepairResult
+import com.rge.aistudio.testing.TestSuiteReportParser
+import com.rge.aistudio.testing.VerificationEvidence
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,14 +56,19 @@ data class AiStudioUiState(
     val showDestructiveConfirmDialog: Boolean = false,
     val destructiveTargets: List<String> = emptyList(),
     val checkpoints: List<ProjectCheckpointSummary> = emptyList(),
+    val verificationEvidence: VerificationEvidence = VerificationEvidence(),
+    val isRunningTests: Boolean = false,
+    val isRepairing: Boolean = false,
+    val repairAttempt: Int = 0,
+    val repairToolCallsUsed: Int = 0,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
 
 /**
  * Stateful controller for RGE AI Studio UI, coordinating Room persistence, [ContextBuilder],
- * [AiRouterService], mode-gated [ProjectAgentExecutor], staged diff approval, and
- * automatic pre-change `.rge` checkpoints.
+ * [AiRouterService], mode-gated [ProjectAgentExecutor], staged diff approval,
+ * automatic pre-change `.rge` checkpoints, deterministic testing, and bounded 3-attempt self-repair.
  */
 class AiStudioController(
     private val router: AiRouterService,
@@ -72,6 +81,11 @@ class AiStudioController(
     private val agentExecutor = ProjectAgentExecutor(
         gateway = agentGateway,
         checkpointManager = checkpointManager,
+    )
+    private val selfRepairLoop = BoundedSelfRepairLoop(
+        router = router,
+        gateway = agentGateway,
+        executor = agentExecutor,
     )
 
     private val _uiState = MutableStateFlow(AiStudioUiState())
@@ -278,6 +292,161 @@ class AiStudioController(
                 showPrivacyConsentDialog = false,
                 pendingPromptAfterConsent = null,
             )
+        }
+    }
+
+    fun runDeterministicTests(filter: String = "") {
+        if (_uiState.value.isRunningTests || _uiState.value.isRepairing) return
+        scope.launch {
+            _uiState.update { it.copy(isRunningTests = true, errorMessage = null) }
+            val rawJson = runCatching { agentGateway.runProjectTestsJson(filter) }
+                .getOrElse { """{"status":"error","total":0,"passed":0,"failed":0,"errored":1,"results":[]}""" }
+            val evidence = TestSuiteReportParser.toVerificationEvidence(rawJson)
+
+            val sid = _uiState.value.sessionId
+            if (sid.isNotEmpty()) {
+                repository.recordAuditEvent(sid, "TEST_RUN", "${evidence.badge.label}: ${evidence.summary}")
+                val diagBlock = if (evidence.failureDiagnostics.isNotEmpty()) {
+                    "\n" + evidence.failureDiagnostics.take(4).joinToString("\n") { "• $it" }
+                } else {
+                    ""
+                }
+                repository.appendMessage(
+                    sessionId = sid,
+                    role = AiMessageRole.ASSISTANT.name,
+                    content = "[${evidence.badge.label}] ${evidence.summary}$diagBlock",
+                )
+            }
+
+            _uiState.update {
+                it.copy(
+                    verificationEvidence = evidence,
+                    isRunningTests = false,
+                    statusMessage = "${evidence.badge.label}: ${evidence.summary}",
+                )
+            }
+        }
+    }
+
+    fun startBoundedSelfRepair(
+        filter: String = "",
+        autoApplyNonDestructive: Boolean = false,
+    ) {
+        if (_uiState.value.isStreaming || _uiState.value.isRepairing) return
+
+        val state = _uiState.value
+        if (state.activeProvider == AiProviderKind.OPENROUTER_FREE && !state.hasCloudPrivacyConsent) {
+            _uiState.update { it.copy(showPrivacyConsentDialog = true) }
+            return
+        }
+        val model = state.availableModels.firstOrNull { it.id == state.selectedModelId }
+            ?: state.availableModels.firstOrNull()
+        if (model == null) {
+            _uiState.update { it.copy(errorMessage = "No verified free model available for self-repair.") }
+            return
+        }
+
+        scope.launch {
+            val sid = _uiState.value.sessionId.ifBlank {
+                val s = repository.getOrCreateDefaultSession(
+                    projectKey = _uiState.value.projectName,
+                    mode = AiStudioMode.BUILD.name,
+                    provider = _uiState.value.activeProvider.name,
+                    modelId = model.id,
+                )
+                _uiState.update { it.copy(sessionId = s.id) }
+                s.id
+            }
+
+            _uiState.update {
+                it.copy(
+                    isRepairing = true,
+                    repairAttempt = 0,
+                    repairToolCallsUsed = 0,
+                    errorMessage = null,
+                    statusMessage = "Running bounded self-repair (max ${BoundedSelfRepairLoop.MAX_REPAIR_ATTEMPTS} attempts)...",
+                )
+            }
+
+            try {
+                val result = selfRepairLoop.run(
+                    sessionId = sid,
+                    model = model,
+                    testFilter = filter,
+                    autoApplyNonDestructive = autoApplyNonDestructive,
+                    onAttemptProgress = { attempt, toolCalls, status ->
+                        _uiState.update {
+                            it.copy(
+                                repairAttempt = attempt,
+                                repairToolCallsUsed = toolCalls,
+                                statusMessage = status,
+                            )
+                        }
+                    },
+                )
+
+                when (result) {
+                    is SelfRepairResult.Passed -> {
+                        repository.recordAuditEvent(
+                            sid,
+                            "SELF_REPAIR_PASSED",
+                            "Passed in ${result.attemptsUsed} attempt(s), ${result.toolCallsUsed} tool call(s).",
+                        )
+                        repository.appendMessage(
+                            sid,
+                            AiMessageRole.ASSISTANT.name,
+                            "[${result.evidence.badge.label}] Self-repair succeeded in ${result.attemptsUsed} attempt(s): ${result.evidence.summary}",
+                        )
+                        _uiState.update {
+                            it.copy(
+                                verificationEvidence = result.evidence,
+                                checkpoints = agentExecutor.checkpointManager.listCheckpoints(),
+                                statusMessage = "Tests passed after ${result.attemptsUsed} repair attempt(s).",
+                            )
+                        }
+                    }
+
+                    is SelfRepairResult.AwaitingApproval -> {
+                        repository.recordAuditEvent(
+                            sid,
+                            "SELF_REPAIR_STAGED",
+                            "Attempt ${result.attemptNumber} staged ${result.changeSet.operations.size} fix(es).",
+                        )
+                        repository.appendMessage(
+                            sid,
+                            AiMessageRole.ASSISTANT.name,
+                            "Repair attempt ${result.attemptNumber}/${BoundedSelfRepairLoop.MAX_REPAIR_ATTEMPTS}: ${result.assistantSummary}",
+                        )
+                        _uiState.update {
+                            it.copy(
+                                verificationEvidence = result.evidence,
+                                pendingChangeSet = result.changeSet,
+                                statusMessage = "Review staged repair diff (attempt ${result.attemptNumber}/${BoundedSelfRepairLoop.MAX_REPAIR_ATTEMPTS}).",
+                            )
+                        }
+                    }
+
+                    is SelfRepairResult.Exhausted -> {
+                        repository.recordAuditEvent(sid, "SELF_REPAIR_EXHAUSTED", result.reason)
+                        repository.appendMessage(
+                            sid,
+                            AiMessageRole.ASSISTANT.name,
+                            "[${result.latestEvidence.badge.label}] Self-repair stopped: ${result.reason}",
+                        )
+                        _uiState.update {
+                            it.copy(
+                                verificationEvidence = result.latestEvidence,
+                                checkpoints = agentExecutor.checkpointManager.listCheckpoints(),
+                                errorMessage = result.reason,
+                            )
+                        }
+                    }
+                }
+            } catch (ex: Exception) {
+                _uiState.update { it.copy(errorMessage = ex.message ?: "Self-repair failed") }
+            } finally {
+                _uiState.update { it.copy(isRepairing = false) }
+            }
         }
     }
 

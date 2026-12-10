@@ -177,7 +177,7 @@ class SecurityThreatModelTest {
 
         val conditionalFree = paidModel.copy(
             id = "vendor/trick:free",
-            pricing = ModelPricing(prompt = "0", completion = "0", hasConditionalPricing = true),
+            pricing = ModelPricing(prompt = "0", completion = "0", hasConditionalOverrides = true),
         )
         assertTrue(FreeModelPolicy.verify(conditionalFree, nowEpochMs = now) is PolicyDecision.Blocked)
 

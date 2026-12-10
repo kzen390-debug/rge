@@ -255,7 +255,7 @@ impl ScriptEngine {
         dt: f32,
     ) {
         if self.has_hook(script_path, "on_update", 4) {
-            self.invoke_hook(entity_id,script_path, "on_update", 4, |props| {
+            self.invoke_hook(entity_id, script_path, "on_update", 4, |props| {
                 (ctx, entity_id.to_string(), props, dt as f64)
             });
         } else if self.has_hook(script_path, "on_update", 1) {
@@ -329,7 +329,7 @@ impl ScriptEngine {
         let Some(compiled) = self.scripts.get(script_path) else {
             return;
         };
-        if !compiled.defined_hooks.contains('(hook.to_string(), arity)) {
+        if !compiled.defined_hooks.contains(&(hook.to_string(), arity)) {
             return;
         }
         let key = (entity_id.to_string(), script_path.to_string());

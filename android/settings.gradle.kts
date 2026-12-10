@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "RGE"
-include(":app", ":core-bridge")
+include(":app", ":core-bridge", ":core-ai")

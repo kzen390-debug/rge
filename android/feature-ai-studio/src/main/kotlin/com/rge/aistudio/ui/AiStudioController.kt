@@ -4,12 +4,22 @@ import com.rge.ai.AiRouterService
 import com.rge.ai.CloudPrivacyConsentRequiredException
 import com.rge.ai.policy.AiChatChunk
 import com.rge.ai.policy.AiChatRequest
+import com.rge.ai.policy.AiMessage
 import com.rge.ai.policy.AiMessageRole
 import com.rge.ai.policy.AiModelDescriptor
 import com.rge.ai.policy.AiProviderKind
+import com.rge.ai.policy.AiToolCall
 import com.rge.ai.policy.FreePolicyViolationException
 import com.rge.ai.policy.LocalNetworkGuard
 import com.rge.ai.policy.QuotaSnapshot
+import com.rge.aistudio.agent.AiToolRegistry
+import com.rge.aistudio.agent.ApplyChangeSetResult
+import com.rge.aistudio.agent.ProjectAgentExecutor
+import com.rge.aistudio.agent.ProjectAgentGateway
+import com.rge.aistudio.agent.ProjectCheckpointManager
+import com.rge.aistudio.agent.ProjectCheckpointSummary
+import com.rge.aistudio.agent.ReadOnlySnapshotGateway
+import com.rge.aistudio.agent.StagedChangeSet
 import com.rge.aistudio.context.ContextBuilder
 import com.rge.aistudio.context.ProjectContextSnapshot
 import com.rge.aistudio.data.AiChatRepository
@@ -38,25 +48,41 @@ data class AiStudioUiState(
     val hasCloudPrivacyConsent: Boolean = false,
     val showPrivacyConsentDialog: Boolean = false,
     val pendingPromptAfterConsent: String? = null,
+    val pendingChangeSet: StagedChangeSet? = null,
+    val showDestructiveConfirmDialog: Boolean = false,
+    val destructiveTargets: List<String> = emptyList(),
+    val checkpoints: List<ProjectCheckpointSummary> = emptyList(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
 
 /**
  * Stateful controller for RGE AI Studio UI, coordinating Room persistence, [ContextBuilder],
- * [AiRouterService], provider switching, verified-free model selection, and privacy consent.
+ * [AiRouterService], mode-gated [ProjectAgentExecutor], staged diff approval, and
+ * automatic pre-change `.rge` checkpoints.
  */
 class AiStudioController(
     private val router: AiRouterService,
     private val repository: AiChatRepository,
     private val scope: CoroutineScope,
     private val snapshotProvider: () -> ProjectContextSnapshot,
+    private val agentGateway: ProjectAgentGateway = ReadOnlySnapshotGateway(snapshotProvider),
+    checkpointManager: ProjectCheckpointManager = ProjectCheckpointManager(),
 ) {
+    private val agentExecutor = ProjectAgentExecutor(
+        gateway = agentGateway,
+        checkpointManager = checkpointManager,
+    )
+
     private val _uiState = MutableStateFlow(AiStudioUiState())
     val uiState: StateFlow<AiStudioUiState> = _uiState.asStateFlow()
 
     private var messagesJob: Job? = null
     private var streamingJob: Job? = null
+
+    companion object {
+        private const val MAX_TOOL_ROUNDS = 3
+    }
 
     fun initialize(projectKey: String) {
         scope.launch {
@@ -82,6 +108,7 @@ class AiStudioController(
                     hasOpenRouterKey = hasKey,
                     ollamaBaseUrl = ollamaUrl,
                     hasCloudPrivacyConsent = consent,
+                    checkpoints = agentExecutor.checkpointManager.listCheckpoints(),
                 )
             }
 
@@ -291,43 +318,112 @@ class AiStudioController(
                 s.id
             }
 
+            val activeMode = _uiState.value.mode
             val priorHistory = repository.getMessagesOnce(sessionId)
             repository.appendMessage(sessionId, AiMessageRole.USER.name, prompt)
             val assistantMsgId = repository.appendMessage(sessionId, AiMessageRole.ASSISTANT.name, "")
 
             _uiState.update { it.copy(isStreaming = true, errorMessage = null) }
 
-            val requestMessages = ContextBuilder.buildMessages(
-                mode = _uiState.value.mode,
-                snapshot = snapshotProvider(),
+            val conversation = ContextBuilder.buildMessages(
+                mode = activeMode,
+                snapshot = agentGateway.getProjectSnapshot(),
                 history = priorHistory,
                 userPrompt = prompt,
-            )
+            ).toMutableList()
 
+            val modeTools = if (model.supportsTools) AiToolRegistry.toolsForMode(activeMode) else emptyList()
             val buffer = StringBuilder()
+
             try {
-                router.streamChat(model, AiChatRequest(messages = requestMessages)).collect { chunk ->
-                    when (chunk) {
-                        is AiChatChunk.TextDelta -> {
-                            buffer.append(chunk.text)
-                            repository.updateMessage(assistantMsgId, buffer.toString(), isError = false)
-                        }
-                        is AiChatChunk.ToolCallDelta -> {
-                            buffer.append("\n[Proposed Tool: ${chunk.toolCall.name}(${chunk.toolCall.argumentsJson})]")
-                            repository.updateMessage(assistantMsgId, buffer.toString(), isError = false)
-                        }
-                        is AiChatChunk.Done -> {
-                            if (buffer.isEmpty()) {
-                                repository.updateMessage(assistantMsgId, "(No text output)", isError = false)
+                for (round in 1..MAX_TOOL_ROUNDS) {
+                    val roundText = StringBuilder()
+                    val roundToolCalls = mutableListOf<AiToolCall>()
+                    var hitError = false
+
+                    router.streamChat(
+                        model = model,
+                        request = AiChatRequest(
+                            messages = conversation.toList(),
+                            tools = modeTools,
+                        ),
+                    ).collect { chunk ->
+                        when (chunk) {
+                            is AiChatChunk.TextDelta -> {
+                                roundText.append(chunk.text)
+                                buffer.append(chunk.text)
+                                repository.updateMessage(assistantMsgId, buffer.toString(), isError = false)
+                            }
+                            is AiChatChunk.ToolCallDelta -> {
+                                roundToolCalls.add(chunk.toolCall)
+                            }
+                            is AiChatChunk.Done -> Unit
+                            is AiChatChunk.Error -> {
+                                hitError = true
+                                repository.updateMessage(assistantMsgId, chunk.message, isError = true)
+                                _uiState.update { it.copy(errorMessage = chunk.message) }
+                                if (chunk.isQuotaExhausted) {
+                                    repository.recordAuditEvent(sessionId, "QUOTA_WARNING", chunk.message)
+                                }
                             }
                         }
-                        is AiChatChunk.Error -> {
-                            repository.updateMessage(assistantMsgId, chunk.message, isError = true)
-                            _uiState.update { it.copy(errorMessage = chunk.message) }
-                            if (chunk.isQuotaExhausted) {
-                                repository.recordAuditEvent(sessionId, "QUOTA_WARNING", chunk.message)
-                            }
+                    }
+
+                    if (hitError) break
+
+                    if (roundToolCalls.isEmpty()) {
+                        if (buffer.isEmpty()) {
+                            repository.updateMessage(assistantMsgId, "(No text output)", isError = false)
                         }
+                        break
+                    }
+
+                    val batch = agentExecutor.processToolCalls(
+                        sessionId = sessionId,
+                        mode = activeMode,
+                        toolCalls = roundToolCalls,
+                    )
+
+                    for (violation in batch.securityViolations) {
+                        repository.recordAuditEvent(sessionId, "TOOL_BLOCKED", violation)
+                    }
+
+                    if (batch.stagedChangeSet != null) {
+                        val cs = batch.stagedChangeSet
+                        val summaryLines = cs.operations.joinToString("\n") { "• [${it.kind.badge}] ${it.summary}" }
+                        if (buffer.isNotEmpty()) buffer.append("\n\n")
+                        buffer.append("Staged ${cs.operations.size} change(s) for your review:\n$summaryLines")
+                        repository.updateMessage(assistantMsgId, buffer.toString(), isError = false)
+                        _uiState.update {
+                            it.copy(
+                                pendingChangeSet = cs,
+                                statusMessage = "Review staged diff before applying.",
+                            )
+                        }
+                        break
+                    }
+
+                    // Pure read/runtime/blocked tool round: feed outputs back to the model for synthesis.
+                    conversation.add(
+                        AiMessage(
+                            role = AiMessageRole.ASSISTANT,
+                            content = roundText.toString(),
+                            toolCalls = roundToolCalls,
+                        ),
+                    )
+                    for (outcome in batch.outcomes) {
+                        conversation.add(
+                            AiMessage(
+                                role = AiMessageRole.TOOL,
+                                content = outcome.outputJson,
+                                toolCallId = outcome.toolCallId,
+                            ),
+                        )
+                    }
+
+                    if (round == MAX_TOOL_ROUNDS && buffer.isEmpty()) {
+                        val summary = batch.outcomes.joinToString("\n") { "${it.toolName}: ${it.outputJson.take(200)}" }
+                        repository.updateMessage(assistantMsgId, summary, isError = false)
                     }
                 }
             } catch (_: CloudPrivacyConsentRequiredException) {
@@ -352,6 +448,119 @@ class AiStudioController(
         }
     }
 
+    fun approvePendingChanges(confirmDestructive: Boolean = false) {
+        val pending = _uiState.value.pendingChangeSet ?: return
+        scope.launch {
+            when (val result = agentExecutor.applyChangeSet(pending, confirmDestructive = confirmDestructive)) {
+                is ApplyChangeSetResult.RequiresDestructiveConfirmation -> {
+                    _uiState.update {
+                        it.copy(
+                            showDestructiveConfirmDialog = true,
+                            destructiveTargets = result.destructiveTargets,
+                        )
+                    }
+                }
+
+                is ApplyChangeSetResult.Applied -> {
+                    val sid = _uiState.value.sessionId
+                    if (sid.isNotEmpty()) {
+                        repository.recordAuditEvent(
+                            sessionId = sid,
+                            eventType = "STAGED_APPLIED",
+                            detail = "Applied ${result.changeSet.operations.size} change(s); checkpoint=${result.checkpoint?.id ?: "none"}",
+                        )
+                        repository.appendMessage(
+                            sessionId = sid,
+                            role = AiMessageRole.ASSISTANT.name,
+                            content = "Applied ${result.changeSet.operations.size} approved change(s)." +
+                                (result.checkpoint?.let { " Pre-change checkpoint ${it.id} saved." } ?: ""),
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            pendingChangeSet = null,
+                            showDestructiveConfirmDialog = false,
+                            destructiveTargets = emptyList(),
+                            checkpoints = agentExecutor.checkpointManager.listCheckpoints(),
+                            statusMessage = "Applied ${result.changeSet.operations.size} change(s) (checkpoint saved)",
+                            errorMessage = null,
+                        )
+                    }
+                }
+
+                is ApplyChangeSetResult.FailedAndRolledBack -> {
+                    val sid = _uiState.value.sessionId
+                    if (sid.isNotEmpty()) {
+                        repository.recordAuditEvent(sid, "STAGED_FAILED_ROLLBACK", result.error)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            showDestructiveConfirmDialog = false,
+                            destructiveTargets = emptyList(),
+                            checkpoints = agentExecutor.checkpointManager.listCheckpoints(),
+                            errorMessage = result.error +
+                                (result.rolledBackToCheckpoint?.let { cp -> " (auto-rolled back to ${cp.id})" } ?: ""),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissDestructiveConfirmDialog() {
+        _uiState.update {
+            it.copy(
+                showDestructiveConfirmDialog = false,
+                destructiveTargets = emptyList(),
+            )
+        }
+    }
+
+    fun rejectPendingChanges() {
+        val pending = _uiState.value.pendingChangeSet ?: return
+        scope.launch {
+            val sid = _uiState.value.sessionId
+            if (sid.isNotEmpty()) {
+                repository.recordAuditEvent(
+                    sessionId = sid,
+                    eventType = "STAGED_REJECTED",
+                    detail = "User rejected ChangeSet ${pending.id} (${pending.operations.size} ops)",
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    pendingChangeSet = null,
+                    showDestructiveConfirmDialog = false,
+                    destructiveTargets = emptyList(),
+                    statusMessage = "Rejected staged changes — project untouched.",
+                )
+            }
+        }
+    }
+
+    fun rollbackToCheckpoint(checkpointId: String) {
+        scope.launch {
+            val res = agentExecutor.rollbackToCheckpoint(checkpointId)
+            res.onSuccess { cp ->
+                val sid = _uiState.value.sessionId
+                if (sid.isNotEmpty()) {
+                    repository.recordAuditEvent(sid, "CHECKPOINT_RESTORED", "Restored ${cp.id} (${cp.label})")
+                }
+                _uiState.update {
+                    it.copy(
+                        pendingChangeSet = null,
+                        statusMessage = "Rolled back to checkpoint ${cp.id}: ${cp.label}",
+                        errorMessage = null,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(errorMessage = err.message ?: "Checkpoint rollback failed")
+                }
+            }
+        }
+    }
+
     fun cancelStreaming() {
         streamingJob?.cancel()
         streamingJob = null
@@ -363,7 +572,13 @@ class AiStudioController(
         if (sid.isEmpty()) return
         scope.launch {
             repository.clearSessionMessages(sid)
-            _uiState.update { it.copy(statusMessage = "Cleared conversation", errorMessage = null) }
+            _uiState.update {
+                it.copy(
+                    pendingChangeSet = null,
+                    statusMessage = "Cleared conversation",
+                    errorMessage = null,
+                )
+            }
         }
     }
 

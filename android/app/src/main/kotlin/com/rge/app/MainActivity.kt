@@ -41,6 +41,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.rge.ai.AiRouterService
 import com.rge.ai.security.TinkCredentialVault
+import com.rge.aistudio.agent.GatewayMutationResult
+import com.rge.aistudio.agent.ProjectAgentGateway
 import com.rge.aistudio.context.ProjectContextSnapshot
 import com.rge.aistudio.data.AiStudioDatabase
 import com.rge.aistudio.data.RoomAiChatRepository
@@ -55,6 +57,7 @@ import com.rge.bridge.RgeEngineController
 import com.rge.bridge.RgeViewport
 import com.rge.bridge.ViewportInteractionMode
 import kotlinx.coroutines.delay
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     private var activeEditor: EditorStateHolder? = null
@@ -93,23 +96,86 @@ private fun RgeVisualEditorScreen(
         val router = AiRouterService(vault = vault)
         val db = AiStudioDatabase.getInstance(context.applicationContext)
         val repo = RoomAiChatRepository(db.dao())
+
+        val snapshotFn: () -> ProjectContextSnapshot = {
+            val snap = editor.snapshot
+            val selectedId = snap.selectedEntityId
+            ProjectContextSnapshot(
+                projectName = snap.projectName,
+                activeScene = snap.activeScene,
+                editorStateJson = controller.getEditorStateJson(),
+                selectedEntityDetailJson = if (selectedId.isNullOrEmpty()) "null" else controller.getEntityDetailJson(selectedId),
+                projectAssetsJson = controller.getProjectAssetsJson(),
+                scriptLogsJson = controller.getScriptLogsJson(),
+                engineStatsJson = controller.getStatsJson(),
+            )
+        }
+
+        val agentGateway = object : ProjectAgentGateway {
+            override fun getProjectSnapshot(): ProjectContextSnapshot = snapshotFn()
+            override fun getEntityDetailJson(entityId: String): String = controller.getEntityDetailJson(entityId)
+            override fun getScriptLogsJson(): String = controller.getScriptLogsJson()
+            override fun runProjectTestsJson(filter: String): String = controller.runProjectTestsJson(filter)
+
+            override fun createEntity(
+                name: String,
+                worldX: Float,
+                worldY: Float,
+                spriteAsset: String,
+            ): GatewayMutationResult {
+                val id = controller.createEntity(name, worldX, worldY, spriteAsset)
+                return if (id.isNotEmpty()) {
+                    GatewayMutationResult(true, "Created entity '$id'", createdId = id)
+                } else {
+                    GatewayMutationResult(false, "Engine rejected createEntity('$name')")
+                }
+            }
+
+            override fun updateEntityJson(entityId: String, patchJson: String): GatewayMutationResult {
+                val res = runCatching { JSONObject(controller.updateEntityJson(entityId, patchJson)) }.getOrNull()
+                val ok = res?.optBoolean("ok", false) == true
+                return GatewayMutationResult(
+                    ok = ok,
+                    detail = if (ok) "Updated entity '$entityId'" else res?.optString("error", "update failed").orEmpty(),
+                )
+            }
+
+            override fun deleteEntity(entityId: String): GatewayMutationResult {
+                val ok = controller.deleteEntity(entityId)
+                return GatewayMutationResult(
+                    ok = ok,
+                    detail = if (ok) "Deleted entity '$entityId'" else "Entity '$entityId' not found",
+                )
+            }
+
+            override fun updateScriptSource(path: String, source: String): GatewayMutationResult {
+                val res = runCatching { JSONObject(controller.updateScriptSource(path, source)) }.getOrNull()
+                val ok = res?.optBoolean("ok", false) == true
+                return GatewayMutationResult(
+                    ok = ok,
+                    detail = if (ok) "Compiled '$path'" else res?.optString("error", "Script compile failed").orEmpty(),
+                )
+            }
+
+            override fun exportProjectCheckpointBytes(): ByteArray? = controller.exportProjectBytes()
+
+            override fun restoreProjectCheckpointBytes(archiveBytes: ByteArray): Boolean {
+                val res = runCatching { JSONObject(controller.loadProjectBytes(archiveBytes)) }.getOrNull()
+                return res?.optBoolean("ok", false) == true
+            }
+
+            override fun onProjectMutated() {
+                editor.refreshAll()
+                editor.saveAutosaveNow()
+            }
+        }
+
         AiStudioController(
             router = router,
             repository = repo,
             scope = coroutineScope,
-            snapshotProvider = {
-                val snap = editor.snapshot
-                val selectedId = snap.selectedEntityId
-                ProjectContextSnapshot(
-                    projectName = snap.projectName,
-                    activeScene = snap.activeScene,
-                    editorStateJson = controller.editorStateJson(),
-                    selectedEntityDetailJson = if (selectedId.isNullOrEmpty()) "null" else controller.entityDetailJson(selectedId),
-                    projectAssetsJson = controller.projectAssetsJson(),
-                    scriptLogsJson = controller.scriptLogsJson(),
-                    engineStatsJson = controller.statsJson(),
-                )
-            },
+            snapshotProvider = snapshotFn,
+            agentGateway = agentGateway,
         )
     }
 

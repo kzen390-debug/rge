@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,18 +42,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rge.ai.policy.AiMessageRole
 import com.rge.ai.policy.AiProviderKind
+import com.rge.aistudio.agent.ProjectCheckpointSummary
+import com.rge.aistudio.agent.StagedChangeSet
+import com.rge.aistudio.agent.StagedOpKind
 import com.rge.aistudio.data.AiMessageEntity
 
 /**
  * Full-screen / overlay conversational AI Studio UI for RGE.
  * Enforces strict zero-cost model visibility, transparent quota status, mode selection,
- * and explicit cloud privacy consent before sending context to OpenRouter.
+ * explicit cloud privacy consent, staged diff approval, and 1-tap pre-change checkpoint rollback.
  */
 @Composable
 fun AiStudioSheet(
@@ -62,6 +68,7 @@ fun AiStudioSheet(
     val state by controller.uiState.collectAsState()
     var promptText by remember { mutableStateOf("") }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showCheckpointsDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(state.messages.size) {
@@ -101,7 +108,12 @@ fun AiStudioSheet(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (state.checkpoints.isNotEmpty()) {
+                        TextButton(onClick = { showCheckpointsDialog = true }) {
+                            Text("Rollback (${state.checkpoints.size})", color = Color(0xFFFBBF24))
+                        }
+                    }
                     TextButton(onClick = { showSettingsDialog = true }) {
                         Text("Providers", color = Color(0xFFCBD5E1))
                     }
@@ -225,6 +237,15 @@ fun AiStudioSheet(
                 }
             }
 
+            // Staged Diff Approval Card (Build Mode)
+            state.pendingChangeSet?.let { changeSet ->
+                StagedDiffApprovalCard(
+                    changeSet = changeSet,
+                    onApprove = { controller.approvePendingChanges(confirmDestructive = false) },
+                    onReject = { controller.rejectPendingChanges() },
+                )
+            }
+
             // Composer bar
             Row(
                 modifier = Modifier
@@ -273,6 +294,25 @@ fun AiStudioSheet(
         )
     }
 
+    if (showCheckpointsDialog) {
+        CheckpointsRollbackDialog(
+            checkpoints = state.checkpoints,
+            onRollback = { cpId ->
+                showCheckpointsDialog = false
+                controller.rollbackToCheckpoint(cpId)
+            },
+            onDismiss = { showCheckpointsDialog = false },
+        )
+    }
+
+    if (state.showDestructiveConfirmDialog) {
+        DestructiveActionConfirmDialog(
+            targets = state.destructiveTargets,
+            onConfirm = { controller.approvePendingChanges(confirmDestructive = true) },
+            onDismiss = { controller.dismissDestructiveConfirmDialog() },
+        )
+    }
+
     if (state.showPrivacyConsentDialog) {
         CloudPrivacyConsentDialog(
             onAcceptCloud = { controller.grantCloudPrivacyConsentAndResume() },
@@ -283,6 +323,170 @@ fun AiStudioSheet(
             onDismiss = { controller.dismissPrivacyConsentDialog() },
         )
     }
+}
+
+@Composable
+private fun StagedDiffApprovalCard(
+    changeSet: StagedChangeSet,
+    onApprove: () -> Unit,
+    onReject: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF172554))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Staged Diff Review (${changeSet.operations.size} change${if (changeSet.operations.size == 1) "" else "s"})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+            Text(
+                text = if (changeSet.hasDestructiveOperations) "INCLUDES DELETE" else "AUTO-CHECKPOINT",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (changeSet.hasDestructiveOperations) Color(0xFFFCA5A5) else Color(0xFF7DD3FC),
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 180.dp)
+                .verticalScroll(rememberScrollState())
+                .background(Color(0xFF0F172A), RoundedCornerShape(8.dp))
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (op in changeSet.operations) {
+                val badgeColor = when (op.kind) {
+                    StagedOpKind.CREATE -> Color(0xFF4ADE80)
+                    StagedOpKind.UPDATE -> Color(0xFF38BDF8)
+                    StagedOpKind.DELETE -> Color(0xFFF87171)
+                }
+                Text(
+                    text = "[${op.kind.badge}] ${op.summary}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = badgeColor,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = op.diffPreview,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = Color(0xFFE2E8F0),
+                )
+                HorizontalDivider(color = Color(0xFF1E293B))
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onReject,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Reject")
+            }
+            Button(
+                onClick = onApprove,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (changeSet.hasDestructiveOperations) Color(0xFFB91C1C) else Color(0xFF0284C7),
+                ),
+            ) {
+                Text(if (changeSet.hasDestructiveOperations) "Review Delete..." else "Approve & Apply")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CheckpointsRollbackDialog(
+    checkpoints: List<ProjectCheckpointSummary>,
+    onRollback: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Pre-Change Checkpoints") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Every approved AI edit saves a full .rge snapshot before modifying your scene. Tap Rollback to restore instantly.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                for (cp in checkpoints) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF1E293B), RoundedCornerShape(8.dp))
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = cp.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${cp.id} • #${cp.sha256Short} • ${cp.byteSize / 1024} KB",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF94A3B8),
+                            )
+                        }
+                        TextButton(onClick = { onRollback(cp.id) }) {
+                            Text("Rollback", color = Color(0xFFFBBF24))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+private fun DestructiveActionConfirmDialog(
+    targets: List<String>,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Confirm Destructive Action") },
+        text = {
+            Text(
+                "This staged patch will delete: ${targets.joinToString(", ")}. A pre-change .rge checkpoint will be saved automatically before applying.",
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C)),
+            ) {
+                Text("Confirm Delete & Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable

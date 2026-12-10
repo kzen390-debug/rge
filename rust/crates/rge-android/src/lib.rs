@@ -1,7 +1,7 @@
 //! `rge-android`: Native JNI entrypoints bridging Android `SurfaceView` / Jetpack Compose
 //! to `rge-core` and `rge-renderer` (`wgpu` Vulkan primary, GLES3 fallback).
 
-use jni::objects::{JByteArray, JClass, JObject};
+use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use rge_core::WorldState;
@@ -120,6 +120,30 @@ impl EngineRuntime {
     pub fn set_physics_debug(&mut self, enabled: bool) {
         if let Some(world) = &mut self.world {
             world.show_physics_debug = enabled;
+        }
+    }
+
+    pub fn set_input_action(&mut self, action: &str, pressed: bool) {
+        if let Some(world) = &mut self.world {
+            world.input.set_action_pressed(action, pressed);
+        }
+    }
+
+    pub fn set_pointer_screen(&mut self, screen_x: f32, screen_y: f32) {
+        if let Some(world) = &mut self.world {
+            let world_pos = world.camera.screen_to_world([screen_x, screen_y]);
+            world.input.set_pointer_world_pos(world_pos);
+        }
+    }
+
+    pub fn script_logs_json(&self) -> String {
+        match &self.world {
+            Some(world) => serde_json::json!({
+                "logs": world.script_logs,
+                "errors": world.script_diagnostics(),
+            })
+            .to_string(),
+            None => "{\"logs\":[],\"errors\":[]}".to_string(),
         }
     }
 
@@ -388,6 +412,48 @@ pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeSetPhysicsDebug
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeSetInputAction(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    action: JString<'_>,
+    pressed: jboolean,
+) {
+    let Ok(action_str) = env.get_string(&action) else {
+        return;
+    };
+    let name: String = action_str.into();
+    with_handle(handle, (), |rt| {
+        rt.set_input_action(&name, pressed != JNI_FALSE);
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeSetPointerScreen(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    screen_x: jfloat,
+    screen_y: jfloat,
+) {
+    with_handle(handle, (), |rt| rt.set_pointer_screen(screen_x, screen_y));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetScriptLogsJson(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let json = with_handle(handle, "{\"logs\":[],\"errors\":[]}".to_string(), |rt| {
+        rt.script_logs_json()
+    });
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetStatsJson(
     env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -405,7 +471,7 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn engine_runtime_loads_ticks_pans_and_tears_down_cleanly() {
+    fn engine_runtime_loads_ticks_inputs_and_tears_down_cleanly() {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../fixtures/valid/minimal.rge")
             .canonicalize()
@@ -417,7 +483,10 @@ mod tests {
         assert_eq!(name, "Starter Platformer");
 
         rt.set_physics_debug(true);
+        rt.set_input_action("jump", true);
+        rt.set_pointer_screen(640.0, 360.0);
         assert!(rt.tick_and_render(0.0167));
+        rt.set_input_action("jump", false);
         rt.pan_camera(20.0, -10.0);
         rt.zoom_camera(1.5);
         rt.on_surface_changed(1920, 1080);
@@ -426,8 +495,13 @@ mod tests {
         assert_eq!(stats["project_name"], "Starter Platformer");
         assert_eq!(stats["active_sprite_count"], 1);
         assert_eq!(stats["physics_body_count"], 1);
+        assert_eq!(stats["script_count"], 1);
+        assert_eq!(stats["script_error_count"], 0);
         assert_eq!(stats["show_physics_debug"], true);
         assert_eq!(stats["backend"], "Headless");
+
+        let logs: serde_json::Value = serde_json::from_str(&rt.script_logs_json()).unwrap();
+        assert_eq!(logs["errors"].as_array().unwrap().len(), 0);
 
         rt.on_surface_destroyed();
     }

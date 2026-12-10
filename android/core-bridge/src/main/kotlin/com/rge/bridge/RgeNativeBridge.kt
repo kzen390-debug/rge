@@ -49,6 +49,15 @@ object RgeNativeBridge {
     external fun nativeSetPhysicsDebug(handle: Long, enabled: Boolean)
 
     @JvmStatic
+    external fun nativeSetInputAction(handle: Long, action: String, pressed: Boolean)
+
+    @JvmStatic
+    external fun nativeSetPointerScreen(handle: Long, screenX: Float, screenY: Float)
+
+    @JvmStatic
+    external fun nativeGetScriptLogsJson(handle: Long): String
+
+    @JvmStatic
     external fun nativeGetStatsJson(handle: Long): String
 }
 
@@ -105,6 +114,22 @@ class RgeEngineController : AutoCloseable {
     fun setPhysicsDebug(enabled: Boolean) {
         val h = handle
         if (h != 0L) RgeNativeBridge.nativeSetPhysicsDebug(h, enabled)
+    }
+
+    fun setInputAction(action: String, pressed: Boolean) {
+        val h = handle
+        if (h != 0L) RgeNativeBridge.nativeSetInputAction(h, action, pressed)
+    }
+
+    fun setPointerScreen(screenX: Float, screenY: Float) {
+        val h = handle
+        if (h != 0L) RgeNativeBridge.nativeSetPointerScreen(h, screenX, screenY)
+    }
+
+    fun getScriptLogsJson(): String {
+        val h = handle
+        if (h == 0L) return """{"logs":[],"errors":[]}"""
+        return RgeNativeBridge.nativeGetScriptLogsJson(h)
     }
 
     fun getStatsJson(): String {

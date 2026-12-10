@@ -1,0 +1,15 @@
+[package]
+name = "rge-scripting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Sandboxed Rhai scripting engine with deterministic limits, lifecycle hooks, and ctx gameplay API for RGE"
+
+[dependencies]
+rge-format = { path = "../rge-format" }
+rge-physics = { path = "../rge-physics" }
+rhai.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

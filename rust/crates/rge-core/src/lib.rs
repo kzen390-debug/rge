@@ -1,16 +1,22 @@
-//! `rge-core`: Runtime scene world state, 2D camera, physics integration, transform hierarchy,
-//! and fixed-timestep clock.
+//! `rge-core`: Runtime scene world state, 2D camera, physics, scripting, input, audio,
+//! transform hierarchy, and fixed-timestep clock.
 
 pub mod camera;
+pub mod input;
 pub mod world;
 
 pub use camera::ViewportCamera;
+pub use input::InputManager;
 pub use world::{CoreError, EngineStats, WorldState, WorldTransform};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rge_format::model::{
+        BodyType, Collider, ColliderShape, Entity, Physics, ScriptAttachment, Transform,
+    };
     use rge_format::{ArchiveLimits, RgeArchive};
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     fn minimal_rge_path() -> PathBuf {
@@ -57,5 +63,115 @@ mod tests {
             "expected gravity to pull player down, got y={}",
             player.position[1]
         );
+    }
+
+    #[test]
+    fn rhai_script_drives_player_movement_and_collects_sensor_coin() {
+        let mut project =
+            RgeArchive::open_and_validate(minimal_rge_path(), &ArchiveLimits::default()).unwrap();
+        project.project.default_gravity = [0.0, 0.0];
+
+        let script_src = r#"
+        fn on_start(ctx, self_id, props) {
+            ctx.log("started:" + self_id);
+        }
+
+        fn on_fixed_update(ctx, self_id, props, dt) {
+            if ctx.is_pressed("move_right") {
+                ctx.set_velocity(self_id, props.speed, 0.0);
+            }
+        }
+
+        fn on_trigger_enter(ctx, self_id, props, other_id, other_tags) {
+            if other_tags.contains("coin") {
+                ctx.destroy(other_id);
+                ctx.play_sound(self_id, "assets/audio/coin.wav");
+                ctx.log("collected:" + other_id);
+            }
+        }
+        "#
+        .to_string();
+        project
+            .scripts
+            .insert("scripts/runner.rhai".to_string(), script_src);
+
+        let starting = project.project.starting_scene.clone();
+        let scene = project.scenes.get_mut(&starting).unwrap();
+        let mut props = BTreeMap::new();
+        props.insert("speed".to_string(), serde_json::json!(240.0));
+        scene.entities[0].scripts = vec![ScriptAttachment {
+            path: "scripts/runner.rhai".to_string(),
+            enabled: true,
+            properties: props,
+        }];
+        scene.entities[0].transform.position = [0.0, 0.0];
+        if let Some(p) = &mut scene.entities[0].physics {
+            p.collider.layer_bit = 0b0010;
+            p.collider.mask_bits = 0b0111;
+        }
+
+        scene.entities.push(Entity {
+            id: "ent_coin".to_string(),
+            name: "Coin".to_string(),
+            parent_id: None,
+            active: true,
+            tags: vec!["coin".to_string()],
+            transform: Transform {
+                position: [72.0, 0.0],
+                rotation_deg: 0.0,
+                scale: [1.0, 1.0],
+            },
+            sprite: None,
+            physics: Some(Physics {
+                body_type: BodyType::Static,
+                fixed_rotation: true,
+                gravity_scale: Some(0.0),
+                linear_damping: Some(0.0),
+                collider: Collider {
+                    shape: ColliderShape::Box {
+                        half_extents: [16.0, 16.0],
+                    },
+                    offset: Some([0.0, 0.0]),
+                    is_sensor: true,
+                    friction: Some(0.0),
+                    restitution: Some(0.0),
+                    density: Some(1.0),
+                    layer_bit: 0b0100,
+                    mask_bits: 0b0010,
+                },
+            }),
+            audio_sources: vec![],
+            scripts: vec![],
+        });
+
+        let mut world = WorldState::from_project(project).unwrap();
+        world.input.set_action_pressed("move_right", true);
+
+        // Simulate 0.5s (30 ticks at 60Hz)
+        for _ in 0..30 {
+            world.step(1.0 / 60.0);
+        }
+
+        assert!(
+            world.script_diagnostics().is_empty(),
+            "unexpected script errors: {:?}",
+            world.script_diagnostics()
+        );
+        assert!(world
+            .script_logs
+            .contains(&"started:ent_player".to_string()));
+        assert!(world
+            .script_logs
+            .contains(&"collected:ent_coin".to_string()));
+
+        let coin = world
+            .active_scene()
+            .unwrap()
+            .entities
+            .iter()
+            .find(|e| e.id == "ent_coin")
+            .unwrap();
+        assert!(!coin.active, "coin should be destroyed on trigger enter");
+        assert!(!world.audio.drain_events().is_empty());
     }
 }

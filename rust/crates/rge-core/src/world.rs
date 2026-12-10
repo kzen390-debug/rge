@@ -1,9 +1,15 @@
 use crate::camera::ViewportCamera;
+use crate::input::InputManager;
+use rge_audio::AudioEngine;
 use rge_format::model::Scene;
 use rge_format::RgeProject;
 use rge_physics::{PhysicsEvent, PhysicsWorld};
+use rge_scripting::{
+    ColliderSnapshot, EntitySnapshot, SandboxLimits, ScriptCommand, ScriptContext,
+    ScriptDiagnostic, ScriptEngine, ScriptFrameState,
+};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use thiserror::Error;
 
 /// Errors returned by `WorldState` operations.
@@ -31,6 +37,9 @@ pub struct EngineStats {
     pub active_sprite_count: usize,
     pub physics_body_count: usize,
     pub collision_event_count: usize,
+    pub script_count: usize,
+    pub script_error_count: usize,
+    pub active_audio_voices: usize,
     pub show_physics_debug: bool,
     pub camera_position: [f32; 2],
     pub camera_zoom: f32,
@@ -44,17 +53,31 @@ pub struct WorldState {
     pub active_scene_path: String,
     pub camera: ViewportCamera,
     pub physics: PhysicsWorld,
+    pub input: InputManager,
+    pub scripts: ScriptEngine,
+    pub audio: AudioEngine,
     pub last_physics_events: Vec<PhysicsEvent>,
+    pub script_logs: Vec<String>,
     pub show_physics_debug: bool,
     pub tick_count: u64,
     pub elapsed_secs: f64,
+    scripts_started: bool,
+    pending_scene_load: Option<String>,
     accumulator_secs: f64,
     fixed_dt_secs: f64,
 }
 
 impl WorldState {
-    /// Creates a new `WorldState` booted into the project's `starting_scene`.
+    /// Creates a new `WorldState` booted into the project's `starting_scene` using runtime script limits.
     pub fn from_project(project: RgeProject) -> Result<Self, CoreError> {
+        Self::from_project_with_limits(project, SandboxLimits::runtime())
+    }
+
+    /// Creates a new `WorldState` with explicit Rhai sandbox limits (e.g. `SandboxLimits::headless_test()`).
+    pub fn from_project_with_limits(
+        project: RgeProject,
+        limits: SandboxLimits,
+    ) -> Result<Self, CoreError> {
         let starting = project.project.starting_scene.clone();
         let scene = project
             .scenes
@@ -72,18 +95,36 @@ impl WorldState {
         let physics = PhysicsWorld::from_scene(&project.project, scene);
         let hz = project.project.fixed_timestep_hz.clamp(30, 240) as f64;
 
-        Ok(Self {
+        let mut scripts = ScriptEngine::new(limits);
+        scripts.load_scripts(&project.scripts);
+
+        let mut audio = AudioEngine::new();
+        for (asset_path, bytes) in &project.assets {
+            if asset_path.to_ascii_lowercase().ends_with(".wav") {
+                let _ = audio.register_wav_bytes(asset_path, bytes);
+            }
+        }
+
+        let mut world = Self {
             project,
             active_scene_path: starting,
             camera,
             physics,
+            input: InputManager::new(),
+            scripts,
+            audio,
             last_physics_events: Vec::new(),
+            script_logs: Vec::new(),
             show_physics_debug: false,
             tick_count: 0,
             elapsed_secs: 0.0,
+            scripts_started: false,
+            pending_scene_load: None,
             accumulator_secs: 0.0,
             fixed_dt_secs: 1.0 / hz,
-        })
+        };
+        world.init_scene_scripts();
+        Ok(world)
     }
 
     pub fn active_scene(&self) -> Option<&Scene> {
@@ -92,6 +133,10 @@ impl WorldState {
 
     pub fn active_scene_mut(&mut self) -> Option<&mut Scene> {
         self.project.scenes.get_mut(&self.active_scene_path)
+    }
+
+    pub fn script_diagnostics(&self) -> &[ScriptDiagnostic] {
+        self.scripts.diagnostics()
     }
 
     /// Resets the viewport camera to the active scene's initial camera configuration.
@@ -107,7 +152,7 @@ impl WorldState {
         }
     }
 
-    /// Advances the fixed-timestep simulation accumulator and Rapier2D physics world.
+    /// Advances scripts, fixed-timestep Rapier2D physics, collision hooks, and scene transitions.
     /// Returns the number of fixed ticks executed.
     pub fn step(&mut self, dt_secs: f32) -> u32 {
         if !dt_secs.is_finite() || dt_secs <= 0.0 {
@@ -115,27 +160,398 @@ impl WorldState {
         }
         // Clamp frame delta to 100ms to avoid spiral-of-death stalls after backgrounding.
         let clamped_dt = (dt_secs as f64).min(0.1);
-        self.accumulator_secs += clamped_dt;
 
+        if !self.scripts_started {
+            self.scripts_started = true;
+            self.run_on_start_hooks();
+            self.apply_pending_scene_load();
+        }
+
+        // Per-frame variable-dt script hook (`on_update`).
+        self.run_on_update_hooks(clamped_dt as f32);
+        self.apply_pending_scene_load();
+
+        self.accumulator_secs += clamped_dt;
         self.last_physics_events.clear();
+
         let mut ticks = 0u32;
         const MAX_TICKS_PER_FRAME: u32 = 8;
+        let fixed_dt = self.fixed_dt_secs as f32;
+
         while self.accumulator_secs >= self.fixed_dt_secs && ticks < MAX_TICKS_PER_FRAME {
             self.accumulator_secs -= self.fixed_dt_secs;
-            let events = self.physics.step(self.fixed_dt_secs as f32);
-            self.last_physics_events.extend(events);
+
+            // 1. Deterministic script fixed-update hook.
+            self.run_on_fixed_update_hooks(fixed_dt);
+
+            // 2. Deterministic Rapier2D physics step + transform write-back.
+            let events = self.physics.step(fixed_dt);
+            if let Some(scene) = self.project.scenes.get_mut(&self.active_scene_path) {
+                self.physics.sync_to_scene(scene);
+            }
+
+            // 3. Dispatch collision / sensor trigger script hooks.
+            if !events.is_empty() {
+                self.dispatch_physics_events(&events);
+                self.last_physics_events.extend(events);
+            }
+
+            // 4. Advance single-tick input edge flags and tick counter.
+            self.input.end_tick();
             self.tick_count = self.tick_count.saturating_add(1);
             self.elapsed_secs += self.fixed_dt_secs;
             ticks += 1;
-        }
 
-        if ticks > 0 {
-            if let Some(scene) = self.project.scenes.get_mut(&self.active_scene_path) {
-                self.physics.sync_to_scene(scene);
+            if self.pending_scene_load.is_some() {
+                self.apply_pending_scene_load();
+                break;
             }
         }
 
         ticks
+    }
+
+    fn init_scene_scripts(&mut self) {
+        let Some(scene) = self.project.scenes.get(&self.active_scene_path) else {
+            return;
+        };
+        let attachments: Vec<(String, String, BTreeMap<String, serde_json::Value>)> = scene
+            .entities
+            .iter()
+            .filter(|e| e.active)
+            .flat_map(|e| {
+                e.scripts
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| (e.id.clone(), s.path.clone(), s.properties.clone()))
+            })
+            .collect();
+
+        for (entity_id, script_path, props) in attachments {
+            self.scripts
+                .ensure_instance(&entity_id, &script_path, &props);
+        }
+    }
+
+    fn active_script_pairs(&self) -> Vec<(String, String)> {
+        let Some(scene) = self.active_scene() else {
+            return Vec::new();
+        };
+        scene
+            .entities
+            .iter()
+            .filter(|e| e.active)
+            .flat_map(|e| {
+                e.scripts
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| (e.id.clone(), s.path.clone()))
+            })
+            .collect()
+    }
+
+    fn build_script_frame_state(&self) -> ScriptFrameState {
+        let mut entities = BTreeMap::new();
+        let mut colliders = Vec::new();
+
+        if let Some(scene) = self.active_scene() {
+            let debug_map: HashMap<String, rge_physics::DebugCollider> = self
+                .physics
+                .debug_colliders()
+                .into_iter()
+                .map(|c| (c.entity_id.clone(), c))
+                .collect();
+
+            for e in &scene.entities {
+                let vel = self.physics.linear_velocity(&e.id).unwrap_or([0.0, 0.0]);
+                let grounded = e
+                    .physics
+                    .as_ref()
+                    .is_some_and(|p| self.physics.is_grounded(&e.id, 4.0, p.collider.mask_bits));
+
+                entities.insert(
+                    e.id.clone(),
+                    EntitySnapshot {
+                        id: e.id.clone(),
+                        name: e.name.clone(),
+                        active: e.active,
+                        tags: e.tags.clone(),
+                        position: e.transform.position,
+                        rotation_deg: e.transform.rotation_deg,
+                        velocity: vel,
+                        grounded,
+                    },
+                );
+
+                if let (Some(phys), Some(dbg)) = (&e.physics, debug_map.get(&e.id)) {
+                    if e.active {
+                        colliders.push(ColliderSnapshot {
+                            entity_id: e.id.clone(),
+                            position_px: dbg.position_px,
+                            layer_bit: phys.collider.layer_bit,
+                            is_sensor: dbg.is_sensor,
+                            shape: dbg.shape.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
+        ScriptFrameState {
+            entities,
+            colliders,
+            input: self.input.snapshot(),
+            commands: Vec::new(),
+            logs: Vec::new(),
+        }
+    }
+
+    fn run_on_start_hooks(&mut self) {
+        let pairs = self.active_script_pairs();
+        if pairs.is_empty() {
+            return;
+        }
+        let ctx = ScriptContext::new(self.build_script_frame_state());
+        for (entity_id, script_path) in pairs {
+            self.scripts
+                .call_on_start(&entity_id, &script_path, ctx.clone());
+        }
+        let out = ctx.into_state();
+        self.flush_script_commands(out.commands);
+    }
+
+    fn run_on_update_hooks(&mut self, dt: f32) {
+        let pairs = self.active_script_pairs();
+        if pairs.is_empty() {
+            return;
+        }
+        let ctx = ScriptContext::new(self.build_script_frame_state());
+        for (entity_id, script_path) in pairs {
+            self.scripts
+                .call_on_update(&entity_id, &script_path, ctx.clone(), dt);
+        }
+        let out = ctx.into_state();
+        self.flush_script_commands(out.commands);
+    }
+
+    fn run_on_fixed_update_hooks(&mut self, fixed_dt: f32) {
+        let pairs = self.active_script_pairs();
+        if pairs.is_empty() {
+            return;
+        }
+        let ctx = ScriptContext::new(self.build_script_frame_state());
+        for (entity_id, script_path) in pairs {
+            self.scripts
+                .call_on_fixed_update(&entity_id, &script_path, ctx.clone(), fixed_dt);
+        }
+        let out = ctx.into_state();
+        self.flush_script_commands(out.commands);
+    }
+
+    fn dispatch_physics_events(&mut self, events: &[PhysicsEvent]) {
+        let Some(scene) = self.active_scene() else {
+            return;
+        };
+        let entity_meta: HashMap<String, (Vec<String>, Vec<String>)> = scene
+            .entities
+            .iter()
+            .filter(|e| e.active)
+            .map(|e| {
+                let scripts = e
+                    .scripts
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| s.path.clone())
+                    .collect();
+                (e.id.clone(), (e.tags.clone(), scripts))
+            })
+            .collect();
+
+        let ctx = ScriptContext::new(self.build_script_frame_state());
+        for ev in events {
+            let (hook, a, b) = match ev {
+                PhysicsEvent::CollisionStarted {
+                    entity_a,
+                    entity_b,
+                    is_sensor: false,
+                } => ("on_collision", entity_a.as_str(), entity_b.as_str()),
+                PhysicsEvent::CollisionStarted {
+                    entity_a,
+                    entity_b,
+                    is_sensor: true,
+                } => ("on_trigger_enter", entity_a.as_str(), entity_b.as_str()),
+                PhysicsEvent::CollisionEnded {
+                    entity_a,
+                    entity_b,
+                    is_sensor: true,
+                } => ("on_trigger_exit", entity_a.as_str(), entity_b.as_str()),
+                PhysicsEvent::CollisionEnded {
+                    is_sensor: false, ..
+                } => continue,
+            };
+
+            let tags_a = entity_meta.get(a).map(|(t, _)| t.as_slice()).unwrap_or(&[]);
+            let tags_b = entity_meta.get(b).map(|(t, _)| t.as_slice()).unwrap_or(&[]);
+
+            if let Some((_, scripts_a)) = entity_meta.get(a) {
+                for sp in scripts_a {
+                    self.scripts
+                        .call_collision_hook(hook, a, sp, ctx.clone(), b, tags_b);
+                }
+            }
+            if let Some((_, scripts_b)) = entity_meta.get(b) {
+                for sp in scripts_b {
+                    self.scripts
+                        .call_collision_hook(hook, b, sp, ctx.clone(), a, tags_a);
+                }
+            }
+        }
+        let out = ctx.into_state();
+        self.flush_script_commands(out.commands);
+    }
+
+    fn flush_script_commands(&mut self, commands: Vec<ScriptCommand>) {
+        const MAX_LOG_HISTORY: usize = 128;
+
+        for cmd in commands {
+            match cmd {
+                ScriptCommand::SetPosition {
+                    entity_id,
+                    position,
+                } => {
+                    self.physics.set_kinematic_position(&entity_id, position);
+                    if let Some(scene) = self.project.scenes.get_mut(&self.active_scene_path) {
+                        if let Some(e) = scene.entities.iter_mut().find(|e| e.id == entity_id) {
+                            e.transform.position = position;
+                        }
+                    }
+                }
+                ScriptCommand::SetRotation {
+                    entity_id,
+                    rotation_deg,
+                } => {
+                    if let Some(scene) = self.project.scenes.get_mut(&self.active_scene_path) {
+                        if let Some(e) = scene.entities.iter_mut().find(|e| e.id == entity_id) {
+                            e.transform.rotation_deg = rotation_deg;
+                        }
+                    }
+                }
+                ScriptCommand::SetVelocity {
+                    entity_id,
+                    velocity,
+                } => {
+                    self.physics.set_linear_velocity(&entity_id, velocity);
+                }
+                ScriptCommand::ApplyImpulse { entity_id, impulse } => {
+                    self.physics.apply_impulse(&entity_id, impulse);
+                }
+                ScriptCommand::SetFlipX { entity_id, flip_x } => {
+                    if let Some(scene) = self.project.scenes.get_mut(&self.active_scene_path) {
+                        if let Some(e) = scene.entities.iter_mut().find(|e| e.id == entity_id) {
+                            if let Some(sprite) = &mut e.sprite {
+                                sprite.flip_x = flip_x;
+                            }
+                        }
+                    }
+                }
+                ScriptCommand::PlayAnim { entity_id, clip } => {
+                    if let Some(scene) = self.project.scenes.get_mut(&self.active_scene_path) {
+                        if let Some(e) = scene.entities.iter_mut().find(|e| e.id == entity_id) {
+                            if let Some(sprite) = &mut e.sprite {
+                                sprite.animation = Some(serde_json::json!({ "clip": clip }));
+                            }
+                        }
+                    }
+                }
+                ScriptCommand::PlaySound {
+                    entity_id,
+                    audio_id,
+                } => {
+                    let (volume, looping) = self
+                        .active_scene()
+                        .and_then(|s| s.entities.iter().find(|e| e.id == entity_id))
+                        .and_then(|e| e.audio_sources.iter().find(|a| a.asset_path == audio_id))
+                        .map(|a| (a.volume.unwrap_or(1.0), a.looping))
+                        .unwrap_or((1.0, false));
+                    self.audio.play(entity_id, audio_id, volume, looping);
+                }
+                ScriptCommand::StopSound {
+                    entity_id,
+                    audio_id,
+                } => {
+                    self.audio.stop(&entity_id, &audio_id);
+                }
+                ScriptCommand::SpawnPrefab {
+                    prefab_id,
+                    position,
+                } => {
+                    if let Some(scene) = self.project.scenes.get_mut(&self.active_scene_path) {
+                        if let Some(template) =
+                            scene.entities.iter().find(|e| e.id == prefab_id).cloned()
+                        {
+                            let mut spawned = template;
+                            spawned.id = format!("{prefab_id}_{}", scene.entities.len());
+                            spawned.active = true;
+                            spawned.transform.position = position;
+                            scene.entities.push(spawned);
+                        }
+                    }
+                }
+                ScriptCommand::DestroyEntity { entity_id } => {
+                    let scripts_to_notify: Vec<String> = self
+                        .active_scene()
+                        .and_then(|s| s.entities.iter().find(|e| e.id == entity_id))
+                        .map(|e| {
+                            e.scripts
+                                .iter()
+                                .filter(|s| s.enabled)
+                                .map(|s| s.path.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                    if !scripts_to_notify.is_empty() {
+                        let ctx = ScriptContext::new(self.build_script_frame_state());
+                        for sp in scripts_to_notify {
+                            self.scripts.call_on_destroy(&entity_id, &sp, ctx.clone());
+                        }
+                    }
+
+                    if let Some(scene) = self.project.scenes.get_mut(&self.active_scene_path) {
+                        if let Some(e) = scene.entities.iter_mut().find(|e| e.id == entity_id) {
+                            e.active = false;
+                        }
+                    }
+                }
+                ScriptCommand::LoadScene { scene_path } => {
+                    if self.project.scenes.contains_key(&scene_path) {
+                        self.pending_scene_load = Some(scene_path);
+                    }
+                }
+                ScriptCommand::Log { message } => {
+                    if self.script_logs.len() >= MAX_LOG_HISTORY {
+                        self.script_logs.remove(0);
+                    }
+                    self.script_logs.push(message);
+                }
+            }
+        }
+    }
+
+    fn apply_pending_scene_load(&mut self) {
+        let Some(next_path) = self.pending_scene_load.take() else {
+            return;
+        };
+        let Some(scene) = self.project.scenes.get(&next_path) else {
+            return;
+        };
+        self.active_scene_path = next_path;
+        self.physics = PhysicsWorld::from_scene(&self.project.project, scene);
+        self.reset_camera();
+        self.input.clear();
+        self.audio.stop_all();
+        self.scripts_started = false;
+        self.init_scene_scripts();
     }
 
     /// Resolves world-space transforms for all entities in the active scene, applying parent hierarchies.
@@ -182,6 +598,9 @@ impl WorldState {
             active_sprite_count,
             physics_body_count: self.physics.body_count(),
             collision_event_count: self.last_physics_events.len(),
+            script_count: self.scripts.compiled_script_count(),
+            script_error_count: self.scripts.diagnostics().len(),
+            active_audio_voices: self.audio.active_voice_count(),
             show_physics_debug: self.show_physics_debug,
             camera_position: self.camera.position,
             camera_zoom: self.camera.zoom,

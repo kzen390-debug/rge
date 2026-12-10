@@ -1,0 +1,11 @@
+[package]
+name = "rge-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Deterministic headless-safe audio command queue and PCM mixer for RGE"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

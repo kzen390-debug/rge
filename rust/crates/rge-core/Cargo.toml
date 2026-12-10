@@ -4,10 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "RGE scene runtime state, transform hierarchy, physics integration, viewport camera, and fixed-timestep clock"
+description = "RGE scene runtime state, transform hierarchy, physics, scripting, input, audio, viewport camera, and fixed-timestep clock"
 
 [dependencies]
+rge-audio = { path = "../rge-audio" }
 rge-format = { path = "../rge-format" }
 rge-physics = { path = "../rge-physics" }
+rge-scripting = { path = "../rge-scripting" }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true

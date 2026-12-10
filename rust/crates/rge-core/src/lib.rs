@@ -1,4 +1,5 @@
-//! `rge-core`: Runtime scene world state, 2D camera, transform hierarchy, and fixed-timestep clock.
+//! `rge-core`: Runtime scene world state, 2D camera, physics integration, transform hierarchy,
+//! and fixed-timestep clock.
 
 pub mod camera;
 pub mod world;
@@ -37,10 +38,11 @@ mod tests {
     }
 
     #[test]
-    fn world_state_loads_minimal_project_and_steps_deterministically() {
+    fn world_state_loads_minimal_project_and_steps_physics_deterministically() {
         let project =
             RgeArchive::open_and_validate(minimal_rge_path(), &ArchiveLimits::default()).unwrap();
         let mut world = WorldState::from_project(project).unwrap();
+        assert_eq!(world.physics.body_count(), 1);
 
         let ticks = world.step(0.05); // 50ms at 60Hz -> 3 ticks
         assert_eq!(ticks, 3);
@@ -48,6 +50,12 @@ mod tests {
 
         let transforms = world.resolve_world_transforms();
         let player = transforms.get("ent_player").expect("player transform");
-        assert_eq!(player.position, [128.0, 256.0]);
+        assert!((player.position[0] - 128.0).abs() < 1e-3);
+        // Dynamic body under -9.81 m/s^2 gravity falls below initial y=256.0.
+        assert!(
+            player.position[1] < 256.0,
+            "expected gravity to pull player down, got y={}",
+            player.position[1]
+        );
     }
 }

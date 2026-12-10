@@ -5,7 +5,7 @@ pub mod batch;
 pub mod gpu;
 pub mod offscreen;
 
-pub use batch::{BuiltFrame, DrawBatch, SpriteBatcher, SpriteVertex};
+pub use batch::{BuiltFrame, DrawBatch, SpriteBatcher, SpriteVertex, DEBUG_WHITE_ASSET};
 pub use gpu::{RenderMetrics, RendererBackend, WgpuRenderer};
 pub use offscreen::{decode_png_rgba, encode_png_rgba, OffscreenRenderer};
 
@@ -49,10 +49,25 @@ mod tests {
         let frame = SpriteBatcher::build(&world);
 
         assert_eq!(frame.sprite_count, 1);
+        assert_eq!(frame.debug_quad_count, 0);
         assert_eq!(frame.vertices.len(), 4);
         assert_eq!(frame.indices.len(), 6);
         assert_eq!(frame.batches.len(), 1);
         assert_eq!(frame.batches[0].asset_path, "assets/sprites/hero.png");
+    }
+
+    #[test]
+    fn physics_debug_overlay_emits_wireframe_quads_when_enabled() {
+        let project =
+            RgeArchive::open_and_validate(minimal_rge_path(), &ArchiveLimits::default()).unwrap();
+        let mut world = WorldState::from_project(project).unwrap();
+        world.show_physics_debug = true;
+
+        let frame = SpriteBatcher::build(&world);
+        assert_eq!(frame.sprite_count, 1);
+        assert_eq!(frame.debug_quad_count, 4);
+        assert_eq!(frame.batches.len(), 2);
+        assert_eq!(frame.batches[1].asset_path, DEBUG_WHITE_ASSET);
     }
 
     #[test]

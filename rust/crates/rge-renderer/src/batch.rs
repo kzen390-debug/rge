@@ -1,7 +1,12 @@
 use bytemuck::{Pod, Zeroable};
 use rge_animation::UvRect;
 use rge_core::WorldState;
+use rge_format::model::BodyType;
+use rge_physics::DebugShapeKind;
 use std::collections::HashMap;
+
+/// Synthetic asset key resolved to the renderer's solid 1x1 white fallback texture.
+pub const DEBUG_WHITE_ASSET: &str = "rge://debug_white";
 
 /// GPU vertex format for batched 2D textured quads.
 #[repr(C)]
@@ -44,6 +49,7 @@ pub struct BuiltFrame {
     pub indices: Vec<u32>,
     pub batches: Vec<DrawBatch>,
     pub sprite_count: usize,
+    pub debug_quad_count: usize,
 }
 
 /// Deterministic 2D sprite batcher sorting by `(render_layer_order, z_index, entity_index)`.
@@ -116,12 +122,10 @@ impl SpriteBatcher {
             indices: Vec::with_capacity(items.len() * 6),
             batches: Vec::new(),
             sprite_count: items.len(),
+            debug_quad_count: 0,
         };
 
         for item in items {
-            let base_vertex = frame.vertices.len() as u32;
-            let index_start = frame.indices.len() as u32;
-
             let (u0, u1) = if item.flip_x {
                 (item.uv.u1, item.uv.u0)
             } else {
@@ -133,50 +137,127 @@ impl SpriteBatcher {
                 (item.uv.v0, item.uv.v1)
             };
 
-            let (sin, cos) = item.rot.sin_cos();
-            let hw = item.half_size[0];
-            let hh = item.half_size[1];
+            push_quad(
+                &mut frame,
+                item.asset_path,
+                item.pos,
+                item.rot,
+                item.half_size,
+                [u0, v0, u1, v1],
+                item.tint,
+            );
+        }
 
-            // Local corners in y_up_right_handed: BL, BR, TR, TL
-            let local_corners = [
-                ([-hw, -hh], [u0, v1]),
-                ([hw, -hh], [u1, v1]),
-                ([hw, hh], [u1, v0]),
-                ([-hw, hh], [u0, v0]),
-            ];
-
-            for ([lx, ly], uv) in local_corners {
-                let wx = item.pos[0] + lx * cos - ly * sin;
-                let wy = item.pos[1] + lx * sin + ly * cos;
-                frame.vertices.push(SpriteVertex {
-                    position: [wx, wy],
-                    uv,
-                    color: item.tint,
-                });
-            }
-
-            frame.indices.extend_from_slice(&[
-                base_vertex,
-                base_vertex + 1,
-                base_vertex + 2,
-                base_vertex,
-                base_vertex + 2,
-                base_vertex + 3,
-            ]);
-
-            if let Some(last) = frame.batches.last_mut() {
-                if last.asset_path == item.asset_path {
-                    last.index_count += 6;
-                    continue;
-                }
-            }
-            frame.batches.push(DrawBatch {
-                asset_path: item.asset_path.to_string(),
-                index_start,
-                index_count: 6,
-            });
+        if world.show_physics_debug {
+            append_physics_debug_overlay(&mut frame, world);
         }
 
         frame
+    }
+}
+
+fn push_quad(
+    frame: &mut BuiltFrame,
+    asset_path: &str,
+    pos: [f32; 2],
+    rot: f32,
+    half_size: [f32; 2],
+    uv_rect: [f32; 4],
+    color: [f32; 4],
+) {
+    let base_vertex = frame.vertices.len() as u32;
+    let index_start = frame.indices.len() as u32;
+
+    let [u0, v0, u1, v1] = uv_rect;
+    let (sin, cos) = rot.sin_cos();
+    let hw = half_size[0];
+    let hh = half_size[1];
+
+    // Local corners in y_up_right_handed: BL, BR, TR, TL
+    let local_corners = [
+        ([-hw, -hh], [u0, v1]),
+        ([hw, -hh], [u1, v1]),
+        ([hw, hh], [u1, v0]),
+        ([-hw, hh], [u0, v0]),
+    ];
+
+    for ([lx, ly], uv) in local_corners {
+        let wx = pos[0] + lx * cos - ly * sin;
+        let wy = pos[1] + lx * sin + ly * cos;
+        frame.vertices.push(SpriteVertex {
+            position: [wx, wy],
+            uv,
+            color,
+        });
+    }
+
+    frame.indices.extend_from_slice(&[
+        base_vertex,
+        base_vertex + 1,
+        base_vertex + 2,
+        base_vertex,
+        base_vertex + 2,
+        base_vertex + 3,
+    ]);
+
+    if let Some(last) = frame.batches.last_mut() {
+        if last.asset_path == asset_path {
+            last.index_count += 6;
+            return;
+        }
+    }
+    frame.batches.push(DrawBatch {
+        asset_path: asset_path.to_string(),
+        index_start,
+        index_count: 6,
+    });
+}
+
+fn append_physics_debug_overlay(frame: &mut BuiltFrame, world: &WorldState) {
+    let thickness = (2.0 / world.camera.zoom.max(0.25)).clamp(1.0, 6.0);
+    let half_t = thickness * 0.5;
+
+    for col in world.physics.debug_colliders() {
+        let color = if col.is_sensor {
+            [1.0, 0.25, 0.85, 0.9]
+        } else {
+            match col.body_type {
+                BodyType::Static => [0.2, 0.9, 0.35, 0.9],
+                BodyType::Dynamic => [0.2, 0.85, 1.0, 0.9],
+                BodyType::Kinematic => [1.0, 0.8, 0.2, 0.9],
+            }
+        };
+
+        let (hw, hh) = match col.shape {
+            DebugShapeKind::Box { half_extents_px } => (half_extents_px[0], half_extents_px[1]),
+            DebugShapeKind::Circle { radius_px } => (radius_px, radius_px),
+            DebugShapeKind::Capsule {
+                half_height_px,
+                radius_px,
+            } => (radius_px, half_height_px + radius_px),
+        };
+
+        let (sin, cos) = col.rotation_rad.sin_cos();
+        let edges = [
+            ([0.0, hh], [hw + half_t, half_t]),
+            ([0.0, -hh], [hw + half_t, half_t]),
+            ([-hw, 0.0], [half_t, hh + half_t]),
+            ([hw, 0.0], [half_t, hh + half_t]),
+        ];
+
+        for ([lx, ly], edge_half) in edges {
+            let wx = col.position_px[0] + lx * cos - ly * sin;
+            let wy = col.position_px[1] + lx * sin + ly * cos;
+            push_quad(
+                frame,
+                DEBUG_WHITE_ASSET,
+                [wx, wy],
+                col.rotation_rad,
+                edge_half,
+                [0.0, 0.0, 1.0, 1.0],
+                color,
+            );
+            frame.debug_quad_count += 1;
+        }
     }
 }

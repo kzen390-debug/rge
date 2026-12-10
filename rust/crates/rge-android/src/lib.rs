@@ -117,6 +117,12 @@ impl EngineRuntime {
         }
     }
 
+    pub fn set_physics_debug(&mut self, enabled: bool) {
+        if let Some(world) = &mut self.world {
+            world.show_physics_debug = enabled;
+        }
+    }
+
     pub fn backend_name(&self) -> &'static str {
         self.renderer
             .as_ref()
@@ -372,6 +378,16 @@ pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeResetCamera(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeSetPhysicsDebug(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    enabled: jboolean,
+) {
+    with_handle(handle, (), |rt| rt.set_physics_debug(enabled != JNI_FALSE));
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetStatsJson(
     env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -400,6 +416,7 @@ mod tests {
         let name = rt.load_project_bytes(&bytes).expect("minimal.rge loads");
         assert_eq!(name, "Starter Platformer");
 
+        rt.set_physics_debug(true);
         assert!(rt.tick_and_render(0.0167));
         rt.pan_camera(20.0, -10.0);
         rt.zoom_camera(1.5);
@@ -408,6 +425,8 @@ mod tests {
         let stats: serde_json::Value = serde_json::from_str(&rt.stats_json()).unwrap();
         assert_eq!(stats["project_name"], "Starter Platformer");
         assert_eq!(stats["active_sprite_count"], 1);
+        assert_eq!(stats["physics_body_count"], 1);
+        assert_eq!(stats["show_physics_debug"], true);
         assert_eq!(stats["backend"], "Headless");
 
         rt.on_surface_destroyed();

@@ -1,6 +1,7 @@
 use crate::camera::ViewportCamera;
 use rge_format::model::Scene;
 use rge_format::RgeProject;
+use rge_physics::{PhysicsEvent, PhysicsWorld};
 use serde::Serialize;
 use std::collections::HashMap;
 use thiserror::Error;
@@ -28,17 +29,23 @@ pub struct EngineStats {
     pub tick_count: u64,
     pub entity_count: usize,
     pub active_sprite_count: usize,
+    pub physics_body_count: usize,
+    pub collision_event_count: usize,
+    pub show_physics_debug: bool,
     pub camera_position: [f32; 2],
     pub camera_zoom: f32,
     pub backend: String,
 }
 
 /// Deterministic runtime state for a loaded `.rge` project.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct WorldState {
     pub project: RgeProject,
     pub active_scene_path: String,
     pub camera: ViewportCamera,
+    pub physics: PhysicsWorld,
+    pub last_physics_events: Vec<PhysicsEvent>,
+    pub show_physics_debug: bool,
     pub tick_count: u64,
     pub elapsed_secs: f64,
     accumulator_secs: f64,
@@ -62,12 +69,16 @@ impl WorldState {
         camera.bounds = scene.camera.bounds.clone();
         camera.clamp_to_bounds();
 
+        let physics = PhysicsWorld::from_scene(&project.project, scene);
         let hz = project.project.fixed_timestep_hz.clamp(30, 240) as f64;
 
         Ok(Self {
             project,
             active_scene_path: starting,
             camera,
+            physics,
+            last_physics_events: Vec::new(),
+            show_physics_debug: false,
             tick_count: 0,
             elapsed_secs: 0.0,
             accumulator_secs: 0.0,
@@ -96,7 +107,8 @@ impl WorldState {
         }
     }
 
-    /// Advances the fixed-timestep simulation accumulator. Returns the number of fixed ticks executed.
+    /// Advances the fixed-timestep simulation accumulator and Rapier2D physics world.
+    /// Returns the number of fixed ticks executed.
     pub fn step(&mut self, dt_secs: f32) -> u32 {
         if !dt_secs.is_finite() || dt_secs <= 0.0 {
             return 0;
@@ -105,14 +117,24 @@ impl WorldState {
         let clamped_dt = (dt_secs as f64).min(0.1);
         self.accumulator_secs += clamped_dt;
 
+        self.last_physics_events.clear();
         let mut ticks = 0u32;
         const MAX_TICKS_PER_FRAME: u32 = 8;
         while self.accumulator_secs >= self.fixed_dt_secs && ticks < MAX_TICKS_PER_FRAME {
             self.accumulator_secs -= self.fixed_dt_secs;
+            let events = self.physics.step(self.fixed_dt_secs as f32);
+            self.last_physics_events.extend(events);
             self.tick_count = self.tick_count.saturating_add(1);
             self.elapsed_secs += self.fixed_dt_secs;
             ticks += 1;
         }
+
+        if ticks > 0 {
+            if let Some(scene) = self.project.scenes.get_mut(&self.active_scene_path) {
+                self.physics.sync_to_scene(scene);
+            }
+        }
+
         ticks
     }
 
@@ -158,6 +180,9 @@ impl WorldState {
             tick_count: self.tick_count,
             entity_count,
             active_sprite_count,
+            physics_body_count: self.physics.body_count(),
+            collision_event_count: self.last_physics_events.len(),
+            show_physics_debug: self.show_physics_debug,
             camera_position: self.camera.position,
             camera_zoom: self.camera.zoom,
             backend: backend.into(),

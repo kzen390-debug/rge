@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -63,7 +64,9 @@ private fun RgeViewportShell() {
     var fps by remember { mutableIntStateOf(0) }
     var backend by remember { mutableStateOf("Initializing") }
     var spriteCount by remember { mutableIntStateOf(0) }
+    var bodyCount by remember { mutableIntStateOf(0) }
     var projectName by remember { mutableStateOf("RGE") }
+    var showColliders by remember { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         RgeViewport(
@@ -75,6 +78,7 @@ private fun RgeViewportShell() {
                     val obj = JSONObject(statsJson)
                     backend = obj.optString("backend", backend)
                     spriteCount = obj.optInt("active_sprite_count", spriteCount)
+                    bodyCount = obj.optInt("physics_body_count", bodyCount)
                     projectName = obj.optString("project_name", projectName)
                 }
             },
@@ -86,14 +90,20 @@ private fun RgeViewportShell() {
                 .padding(16.dp)
                 .background(Color(0xAA0F172A), RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "$projectName  •  $backend  •  $fps FPS  •  $spriteCount sprites",
+                text = "$projectName  •  $backend  •  $fps FPS  •  $spriteCount sprites  •  $bodyCount bodies",
                 color = Color.White,
                 style = MaterialTheme.typography.labelLarge,
             )
+            OutlinedButton(onClick = {
+                showColliders = !showColliders
+                controller.setPhysicsDebug(showColliders)
+            }) {
+                Text(if (showColliders) "Colliders: ON" else "Colliders: OFF")
+            }
             Button(onClick = { controller.resetCamera() }) {
                 Text("Reset View")
             }

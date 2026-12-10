@@ -1,0 +1,13 @@
+[package]
+name = "rge-physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Deterministic 2D physics simulation, collision filtering, raycasting, and debug geometry for RGE"
+
+[dependencies]
+rapier2d.workspace = true
+rge-format = { path = "../rge-format" }
+serde.workspace = true
+sha2.workspace = true

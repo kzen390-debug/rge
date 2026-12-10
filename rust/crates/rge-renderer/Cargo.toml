@@ -14,5 +14,6 @@ raw-window-handle.workspace = true
 rge-animation = { path = "../rge-animation" }
 rge-core = { path = "../rge-core" }
 rge-format = { path = "../rge-format" }
+rge-physics = { path = "../rge-physics" }
 thiserror.workspace = true
 wgpu.workspace = true

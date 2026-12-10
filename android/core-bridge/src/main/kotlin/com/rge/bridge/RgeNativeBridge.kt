@@ -46,6 +46,9 @@ object RgeNativeBridge {
     external fun nativeResetCamera(handle: Long)
 
     @JvmStatic
+    external fun nativeSetPhysicsDebug(handle: Long, enabled: Boolean)
+
+    @JvmStatic
     external fun nativeGetStatsJson(handle: Long): String
 }
 
@@ -97,6 +100,11 @@ class RgeEngineController : AutoCloseable {
     fun resetCamera() {
         val h = handle
         if (h != 0L) RgeNativeBridge.nativeResetCamera(h)
+    }
+
+    fun setPhysicsDebug(enabled: Boolean) {
+        val h = handle
+        if (h != 0L) RgeNativeBridge.nativeSetPhysicsDebug(h, enabled)
     }
 
     fun getStatsJson(): String {

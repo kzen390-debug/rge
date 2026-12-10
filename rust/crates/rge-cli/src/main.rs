@@ -145,11 +145,7 @@ fn main() -> ExitCode {
                         out.assets.len(),
                         out.assets.join(", ")
                     );
-                    println!(
-                        "Tests ({}):      {}",
-                        out.tests.len(),
-                        out.tests.join(", ")
-                    );
+                    println!("Tests ({}):      {}", out.tests.len(), out.tests.join(", "));
                 }
                 ExitCode::SUCCESS
             }

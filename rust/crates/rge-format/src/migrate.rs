@@ -8,11 +8,8 @@ pub trait ProjectMigrator: Send + Sync {
     fn target_version(&self) -> u32;
 
     /// Transforms raw JSON manifest and project documents from `source_version` to `target_version`.
-    fn migrate(
-        &self,
-        raw_manifest: &mut Value,
-        raw_project: &mut Value,
-    ) -> Result<(), FormatError>;
+    fn migrate(&self, raw_manifest: &mut Value, raw_project: &mut Value)
+        -> Result<(), FormatError>;
 }
 
 /// Registry that chains sequential `ProjectMigrator` steps to upgrade older `.rge` projects.
@@ -155,11 +152,7 @@ mod tests {
             .expect_err("missing migrator should fail");
         assert!(matches!(
             err,
-            FormatError::MigrationFailed {
-                from: 0,
-                to: 1,
-                ..
-            }
+            FormatError::MigrationFailed { from: 0, to: 1, .. }
         ));
     }
 

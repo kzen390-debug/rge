@@ -98,8 +98,8 @@ fn valid_json_fixtures_round_trip() {
 #[test]
 fn invalid_project_orientation_fails_deserialization() {
     let root = repo_root();
-    let raw =
-        std::fs::read_to_string(root.join("fixtures/invalid/project_bad_orientation.json")).unwrap();
+    let raw = std::fs::read_to_string(root.join("fixtures/invalid/project_bad_orientation.json"))
+        .unwrap();
     let res: Result<ProjectConfig, _> = serde_json::from_str(&raw);
     assert!(res.is_err());
 }

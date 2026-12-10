@@ -82,9 +82,5 @@ pub enum FormatError {
     ValidationFailed(ValidationReport),
 
     #[error("migration failed from v{from} to v{to}: {reason}")]
-    MigrationFailed {
-        from: u32,
-        to: u32,
-        reason: String,
-    },
+    MigrationFailed { from: u32, to: u32, reason: String },
 }

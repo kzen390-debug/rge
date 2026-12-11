@@ -12,8 +12,8 @@ android {
         applicationId = "com.rge.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 102
+        versionName = "1.0.2"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -21,6 +21,15 @@ android {
     }
 
     signingConfigs {
+        getByName("debug") {
+            val fixedDebug = file("debug.keystore")
+            if (fixedDebug.exists()) {
+                storeFile = fixedDebug
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         create("release") {
             val ksPath = System.getenv("RGE_KEYSTORE_PATH")
             if (!ksPath.isNullOrBlank()) {

@@ -117,6 +117,12 @@ object RgeNativeBridge {
     ): String
 
     @JvmStatic
+    external fun nativeRemoveAsset(handle: Long, path: String): String
+
+    @JvmStatic
+    external fun nativeGetAssetBytes(handle: Long, path: String): ByteArray?
+
+    @JvmStatic
     external fun nativeUpdateScriptSource(
         handle: Long,
         path: String,
@@ -295,6 +301,18 @@ class RgeEngineController : AutoCloseable {
         val h = handle
         if (h == 0L) return """{"ok":false,"error":"engine closed"}"""
         return RgeNativeBridge.nativeImportAssetBytes(h, path, bytes)
+    }
+
+    fun removeAsset(path: String): String {
+        val h = handle
+        if (h == 0L) return """{"ok":false,"error":"engine closed"}"""
+        return RgeNativeBridge.nativeRemoveAsset(h, path)
+    }
+
+    fun getAssetBytes(path: String): ByteArray? {
+        val h = handle
+        if (h == 0L) return null
+        return RgeNativeBridge.nativeGetAssetBytes(h, path)
     }
 
     fun updateScriptSource(path: String, source: String): String {

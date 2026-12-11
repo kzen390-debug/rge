@@ -1,6 +1,9 @@
 package com.rge.app.editor
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +31,7 @@ class EditorStateHolder(
     val controller: RgeEngineController,
 ) {
     private val projectStore = AtomicProjectStore(context.filesDir)
+    private val assetThumbnailCache = mutableMapOf<String, ImageBitmap?>()
     var wasUncleanShutdown by mutableStateOf(false)
         private set
 
@@ -108,6 +112,7 @@ class EditorStateHolder(
             context.assets.open(StarterTemplate.MINIMAL.assetPath).use { it.readBytes() }
         }
         controller.loadProjectBytes(bytes)
+        assetThumbnailCache.clear()
         collapsedGroupIds = emptySet()
         statusBanner = "Loaded ${template.displayName}"
         refreshAll()
@@ -122,7 +127,8 @@ class EditorStateHolder(
             "Open failed: ${obj?.optString("error", "invalid .rge")}"
         }
         if (ok) {
-            collapsedGroupIds = emptySet()
+            assetThumbnailCache.clear()
+        collapsedGroupIds = emptySet()
             refreshAll()
             saveAutosaveNow()
         }
@@ -325,6 +331,22 @@ class EditorStateHolder(
         }
     }
 
+    fun getAssetThumbnail(path: String): ImageBitmap? {
+        if (assetThumbnailCache.containsKey(path)) {
+            return assetThumbnailCache[path]
+        }
+        val bytes = controller.getAssetBytes(path)
+        val decoded = if (bytes != null && bytes.isNotEmpty()) {
+            runCatching {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        } else {
+            null
+        }
+        assetThumbnailCache[path] = decoded
+        return decoded
+    }
+
     fun importAsset(relativePath: String, bytes: ByteArray): Boolean {
         val res = runCatching { JSONObject(controller.importAssetBytes(relativePath, bytes)) }.getOrNull()
         val ok = res?.optBoolean("ok", false) == true
@@ -332,6 +354,26 @@ class EditorStateHolder(
             "Imported $relativePath"
         } else {
             "Import error: ${res?.optString("error", "unknown")}"
+        }
+        if (ok) {
+            assetThumbnailCache.remove(relativePath)
+            refreshAll()
+        }
+        return ok
+    }
+
+    fun removeAsset(relativePath: String): Boolean {
+        if (snapshot.playMode) {
+            statusBanner = "Stop Play mode before removing assets"
+            return false
+        }
+        val res = runCatching { JSONObject(controller.removeAsset(relativePath)) }.getOrNull()
+        val ok = res?.optBoolean("ok", false) == true
+        statusBanner = if (ok) {
+            assetThumbnailCache.remove(relativePath)
+            "Removed ${relativePath.substringAfterLast('/')}"
+        } else {
+            "Remove failed: ${res?.optString("error", "unknown")}"
         }
         if (ok) refreshAll()
         return ok

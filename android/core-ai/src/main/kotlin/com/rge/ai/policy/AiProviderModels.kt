@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 @Serializable
 enum class AiProviderKind {
     OPENROUTER_FREE,
+    OPENCODE_ZEN,
     OLLAMA_LOCAL,
 }
 

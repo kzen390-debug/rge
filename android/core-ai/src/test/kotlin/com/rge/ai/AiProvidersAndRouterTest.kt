@@ -10,6 +10,7 @@ import com.rge.ai.policy.FreeModelPolicy
 import com.rge.ai.policy.FreePolicyViolationException
 import com.rge.ai.policy.ModelPricing
 import com.rge.ai.provider.OllamaLocalAdapter
+import com.rge.ai.provider.OpenCodeZenAdapter
 import com.rge.ai.provider.OpenRouterFreeAdapter
 import com.rge.ai.security.InMemoryCredentialVault
 import kotlinx.coroutines.flow.toList
@@ -280,5 +281,81 @@ class AiProvidersAndRouterTest {
     fun routerRejectsPublicOllamaEndpoint() = runTest {
         val vault = InMemoryCredentialVault()
         vault.saveOllamaBaseUrl("https://evil.example.com:11434")
+    }
+
+    @Test
+    fun openRouterAllowsFreeModelsThatOmitOptionalPricingFields() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "data": [
+                        {
+                          "id": "meta/muse-ember-1.1:free",
+                          "name": "Muse Ember Free",
+                          "context_length": 131072,
+                          "supported_parameters": ["tools"],
+                          "pricing": {"prompt": "0", "completion": "0"}
+                        },
+                        {
+                          "id": "explicit/null-request:free",
+                          "name": "Null Request",
+                          "pricing": {"prompt": "0", "completion": "0", "request": null}
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+        )
+
+        val adapter = OpenRouterFreeAdapter(
+            apiKeyProvider = { null },
+            baseUrl = server.url("/").toString(),
+            clockMs = { fixedNow },
+        )
+        val models = adapter.discoverFreeModels()
+        assertEquals(1, models.size)
+        assertEquals("meta/muse-ember-1.1:free", models.first().id)
+    }
+
+    @Test
+    fun openCodeZenDiscoversOnlyVerifiedZeroCostModels() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "data": [
+                        {
+                          "id": "big-pickle",
+                          "name": "Big Pickle",
+                          "limit": {"context": 128000},
+                          "tools": {"supported": true},
+                          "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}}
+                        },
+                        {
+                          "id": "paid-pro",
+                          "name": "Paid Pro",
+                          "cost": {"text": {"input": {"price": 2.5}, "output": {"price": 10.0}}}
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+        )
+
+        val adapter = OpenCodeZenAdapter(
+            apiKeyProvider = { null },
+            baseUrl = server.url("/").toString(),
+            clockMs = { fixedNow },
+        )
+        val models = adapter.discoverFreeModels()
+        assertEquals(1, models.size)
+        assertEquals("big-pickle", models.first().id)
+        assertTrue(models.first().supportsTools)
+        assertEquals(128000, models.first().contextLength)
     }
 }

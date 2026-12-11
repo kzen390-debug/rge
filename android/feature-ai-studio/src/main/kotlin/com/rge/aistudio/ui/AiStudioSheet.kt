@@ -3,6 +3,7 @@ package com.rge.aistudio.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,6 +57,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.rge.ai.policy.AiMessageRole
 import com.rge.ai.policy.AiProviderKind
 import com.rge.aistudio.agent.ProjectCheckpointSummary
@@ -260,13 +264,18 @@ fun AiStudioSheet(
                     }
                     val quotaLabel = when (state.activeProvider) {
                         AiProviderKind.OLLAMA_LOCAL -> "Ollama LAN • Unmetered"
+                        AiProviderKind.OPENCODE_ZEN -> "OpenCode Zen • Verified Free"
                         AiProviderKind.OPENROUTER_FREE -> {
                             val rpm = state.quota?.requestsPerMinuteLimit ?: 20
                             val rpd = state.quota?.requestsPerDayLimit ?: 50
                             "OpenRouter Free • $rpm RPM / $rpd RPD"
                         }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { showSettingsDialog = true },
+                    ) {
                         Text(
                             text = modelLabel,
                             fontSize = 12.sp,
@@ -445,7 +454,13 @@ fun AiStudioSheet(
             onSwitchProvider = { controller.switchProvider(it) },
             onSelectModel = { controller.selectModel(it) },
             onSaveOpenRouterKey = { controller.saveOpenRouterKey(it) },
+            onSaveOpenCodeKey = { controller.saveOpenCodeKey(it) },
             onSaveOllamaUrl = { controller.saveOllamaUrl(it) },
+            onSearchHf = { controller.searchHuggingFaceModels(it) },
+            onSelectHfRepo = { controller.selectHuggingFaceRepo(it) },
+            onDownloadHfFile = { repo, file -> controller.downloadHuggingFaceFile(repo, file) },
+            onCancelHfDownload = { controller.cancelHuggingFaceDownload() },
+            onDeleteLocalModel = { controller.deleteDownloadedLocalModel(it) },
             onDismiss = { showSettingsDialog = false },
         )
     }
@@ -882,106 +897,521 @@ private fun ProviderSettingsDialog(
     onSwitchProvider: (AiProviderKind) -> Unit,
     onSelectModel: (String) -> Unit,
     onSaveOpenRouterKey: (String) -> Unit,
+    onSaveOpenCodeKey: (String) -> Unit,
     onSaveOllamaUrl: (String) -> Unit,
+    onSearchHf: (String) -> Unit,
+    onSelectHfRepo: (String) -> Unit,
+    onDownloadHfFile: (String, String) -> Unit,
+    onCancelHfDownload: () -> Unit,
+    onDeleteLocalModel: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var apiKeyInput by remember { mutableStateOf("") }
+    var activeSection by remember { mutableStateOf(0) } // 0 = Providers & Models, 1 = Hugging Face GGUF
+    var openRouterKeyInput by remember { mutableStateOf("") }
+    var openCodeKeyInput by remember { mutableStateOf("") }
     var ollamaInput by remember(state.ollamaBaseUrl) { mutableStateOf(state.ollamaBaseUrl) }
+    var hfSearchInput by remember(state.hfQuery) { mutableStateOf(state.hfQuery) }
 
-    AlertDialog(
+    LaunchedEffect(activeSection) {
+        if (activeSection == 1 && state.hfResults.isEmpty() && !state.hfIsSearching) {
+            onSearchHf(hfSearchInput)
+        }
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Free-Only AI Providers") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = state.activeProvider == AiProviderKind.OPENROUTER_FREE,
-                        onClick = { onSwitchProvider(AiProviderKind.OPENROUTER_FREE) },
-                        label = { Text("OpenRouter Free") },
-                    )
-                    FilterChip(
-                        selected = state.activeProvider == AiProviderKind.OLLAMA_LOCAL,
-                        onClick = { onSwitchProvider(AiProviderKind.OLLAMA_LOCAL) },
-                        label = { Text("Local Ollama") },
-                    )
-                }
-
-                if (state.activeProvider == AiProviderKind.OPENROUTER_FREE) {
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .heightIn(max = 640.dp),
+            shape = RoundedCornerShape(14.dp),
+            color = StudioColors.BgSurface,
+            contentColor = StudioColors.TextPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, StudioColors.BorderMuted, RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = if (state.hasOpenRouterKey) {
-                            "API Key: Stored in Android Keystore (Tink AES256-GCM)"
-                        } else {
-                            "API Key: Not configured (free tier: 20 RPM / 50 RPD)"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "AI Providers & Local Models",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = StudioColors.TextPrimary,
                     )
-                    OutlinedTextField(
-                        value = apiKeyInput,
-                        onValueChange = { apiKeyInput = it },
-                        label = { Text("OpenRouter BYOK API Key") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
+                    StudioHeaderChip(
+                        text = "Done",
+                        textColor = StudioColors.AccentCyanBright,
+                        onClick = onDismiss,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                onSaveOpenRouterKey(apiKeyInput)
-                                apiKeyInput = ""
-                            },
-                            enabled = apiKeyInput.isNotBlank(),
-                        ) {
-                            Text("Save Key")
-                        }
-                        if (state.hasOpenRouterKey) {
-                            OutlinedButton(onClick = { onSaveOpenRouterKey("") }) {
-                                Text("Clear Key")
-                            }
-                        }
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = ollamaInput,
-                        onValueChange = { ollamaInput = it },
-                        label = { Text("Ollama LAN URL (loopback / RFC 1918)") },
-                        singleLine = true,
-                    )
-                    Button(onClick = { onSaveOllamaUrl(ollamaInput) }) {
-                        Text("Save Ollama URL")
-                    }
                 }
 
-                HorizontalDivider()
-                Text(
-                    text = "Verified Free Models (${state.availableModels.size})",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (state.isLoadingModels) {
-                    CircularProgressIndicator()
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (model in state.availableModels.take(6)) {
-                            val selected = model.id == state.selectedModelId
+                // Section Switcher: Providers & Models | Hugging Face GGUF
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(StudioColors.BgCanvas)
+                        .border(1.dp, StudioColors.BorderSubtle, RoundedCornerShape(9.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf("Providers & Models", "Hugging Face GGUF").forEachIndexed { idx, label ->
+                        val selected = activeSection == idx
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (selected) StudioColors.BgSelected else Color.Transparent)
+                                .clickable { activeSection = idx }
+                                .padding(vertical = 7.dp),
+                        ) {
                             Text(
-                                text = (if (selected) "● " else "○ ") + model.name,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (selected) StudioColors.AccentCyanBright else Color.Unspecified,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onSelectModel(model.id) }
-                                    .padding(vertical = 4.dp),
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) StudioColors.AccentCyanBright else StudioColors.TextSecondary,
+                                maxLines = 1,
                             )
                         }
                     }
                 }
+
+                if (activeSection == 0) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = state.activeProvider == AiProviderKind.OPENROUTER_FREE,
+                                onClick = { onSwitchProvider(AiProviderKind.OPENROUTER_FREE) },
+                                label = { Text("OpenRouter Free", fontSize = 11.sp) },
+                            )
+                            FilterChip(
+                                selected = state.activeProvider == AiProviderKind.OPENCODE_ZEN,
+                                onClick = { onSwitchProvider(AiProviderKind.OPENCODE_ZEN) },
+                                label = { Text("OpenCode Zen", fontSize = 11.sp) },
+                            )
+                            FilterChip(
+                                selected = state.activeProvider == AiProviderKind.OLLAMA_LOCAL,
+                                onClick = { onSwitchProvider(AiProviderKind.OLLAMA_LOCAL) },
+                                label = { Text("Local Ollama", fontSize = 11.sp) },
+                            )
+                        }
+
+                        when (state.activeProvider) {
+                            AiProviderKind.OPENROUTER_FREE -> {
+                                Text(
+                                    text = if (state.hasOpenRouterKey) {
+                                        "OpenRouter Key: Encrypted in Android Keystore (Tink AES256-GCM)"
+                                    } else {
+                                        "OpenRouter Key: Not configured (free tier: 20 RPM / 50 RPD)"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = StudioColors.TextSecondary,
+                                )
+                                OutlinedTextField(
+                                    value = openRouterKeyInput,
+                                    onValueChange = { openRouterKeyInput = it },
+                                    label = { Text("OpenRouter BYOK API Key", fontSize = 11.sp) },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            onSaveOpenRouterKey(openRouterKeyInput)
+                                            openRouterKeyInput = ""
+                                        },
+                                        enabled = openRouterKeyInput.isNotBlank(),
+                                    ) {
+                                        Text("Save Key")
+                                    }
+                                    if (state.hasOpenRouterKey) {
+                                        OutlinedButton(onClick = { onSaveOpenRouterKey("") }) {
+                                            Text("Clear Key")
+                                        }
+                                    }
+                                }
+                            }
+
+                            AiProviderKind.OPENCODE_ZEN -> {
+                                Text(
+                                    text = if (state.hasOpenCodeKey) {
+                                        "OpenCode Zen Key: Encrypted in Android Keystore"
+                                    } else {
+                                        "OpenCode Zen Free: Works out of the box (optional API key)"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = StudioColors.TextSecondary,
+                                )
+                                OutlinedTextField(
+                                    value = openCodeKeyInput,
+                                    onValueChange = { openCodeKeyInput = it },
+                                    label = { Text("OpenCode Zen API Key (Optional)", fontSize = 11.sp) },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            onSaveOpenCodeKey(openCodeKeyInput)
+                                            openCodeKeyInput = ""
+                                        },
+                                        enabled = openCodeKeyInput.isNotBlank(),
+                                    ) {
+                                        Text("Save Key")
+                                    }
+                                    if (state.hasOpenCodeKey) {
+                                        OutlinedButton(onClick = { onSaveOpenCodeKey("") }) {
+                                            Text("Clear Key")
+                                        }
+                                    }
+                                }
+                            }
+
+                            AiProviderKind.OLLAMA_LOCAL -> {
+                                OutlinedTextField(
+                                    value = ollamaInput,
+                                    onValueChange = { ollamaInput = it },
+                                    label = { Text("Ollama LAN URL (loopback / RFC 1918)", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Button(onClick = { onSaveOllamaUrl(ollamaInput) }) {
+                                    Text("Save Ollama URL")
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = StudioColors.BorderSubtle)
+                        Text(
+                            text = "Verified Free Models (${state.availableModels.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = StudioColors.TextPrimary,
+                        )
+                        if (state.isLoadingModels) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text("Fetching verified free catalog...", fontSize = 11.sp, color = StudioColors.TextSecondary)
+                            }
+                        } else if (state.availableModels.isEmpty()) {
+                            Text(
+                                text = "No verified free models found for this provider right now.",
+                                fontSize = 11.sp,
+                                color = StudioColors.TextMuted,
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for (model in state.availableModels) {
+                                    val selected = model.id == state.selectedModelId
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) StudioColors.BgSelected else StudioColors.BgCard)
+                                            .border(
+                                                1.dp,
+                                                if (selected) StudioColors.AccentCyan else StudioColors.BorderSubtle,
+                                                RoundedCornerShape(8.dp),
+                                            )
+                                            .clickable { onSelectModel(model.id) }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = model.name,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected) StudioColors.AccentCyanBright else StudioColors.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${model.id} • ${model.contextLength / 1024}k ctx" +
+                                                    if (model.supportsTools) " • Tools" else "",
+                                                fontSize = 10.sp,
+                                                color = StudioColors.TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (selected) {
+                                            Text("✓", color = StudioColors.AccentCyanBright, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Hugging Face Local GGUF Browser & Downloader
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = hfSearchInput,
+                                onValueChange = { hfSearchInput = it },
+                                placeholder = { Text("Search GGUF (e.g. qwen, llama, gemma)", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                onClick = { onSearchHf(hfSearchInput) },
+                                enabled = !state.hfIsSearching,
+                            ) {
+                                Text("Search", fontSize = 11.sp)
+                            }
+                        }
+
+                        state.hfError?.let { err ->
+                            Text(
+                                text = err,
+                                fontSize = 11.sp,
+                                color = Color(0xFFFCA5A5),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF450A0A))
+                                    .padding(8.dp),
+                            )
+                        }
+
+                        state.hfDownloadingFile?.let { file ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(StudioColors.BgCard)
+                                    .border(1.dp, StudioColors.AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Downloading $file",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = StudioColors.AccentCyanBright,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    StudioHeaderChip(
+                                        text = "Cancel",
+                                        textColor = StudioColors.DangerBright,
+                                        onClick = onCancelHfDownload,
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { state.hfDownloadProgress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                val dlMb = state.hfDownloadBytes / (1024f * 1024f)
+                                val totMb = state.hfTotalBytes / (1024f * 1024f)
+                                Text(
+                                    text = if (state.hfTotalBytes > 0L) {
+                                        String.format("%.1f / %.1f MB (%.0f%%)", dlMb, totMb, state.hfDownloadProgress * 100f)
+                                    } else {
+                                        String.format("%.1f MB downloaded", dlMb)
+                                    },
+                                    fontSize = 10.sp,
+                                    color = StudioColors.TextSecondary,
+                                )
+                            }
+                        }
+
+                        if (state.downloadedLocalModels.isNotEmpty()) {
+                            Text(
+                                text = "Downloaded On-Device Models (${state.downloadedLocalModels.size})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = StudioColors.TextPrimary,
+                            )
+                            for (local in state.downloadedLocalModels) {
+                                val sizeMb = local.sizeBytes / (1024f * 1024f)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(StudioColors.BgCard)
+                                        .border(1.dp, StudioColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = local.fileName,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = StudioColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = String.format("%.1f MB • Saved in models/", sizeMb),
+                                            fontSize = 10.sp,
+                                            color = StudioColors.TextMuted,
+                                        )
+                                    }
+                                    StudioHeaderChip(
+                                        text = "Delete",
+                                        textColor = StudioColors.DangerBright,
+                                        onClick = { onDeleteLocalModel(local.fileName) },
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = StudioColors.BorderSubtle)
+                        }
+
+                        Text(
+                            text = "Hugging Face GGUF Catalog (${state.hfResults.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = StudioColors.TextPrimary,
+                        )
+
+                        if (state.hfIsSearching) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text("Searching Hugging Face...", fontSize = 11.sp, color = StudioColors.TextSecondary)
+                            }
+                        } else {
+                            for (repo in state.hfResults) {
+                                val isSelected = state.hfSelectedRepoId == repo.id
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isSelected) StudioColors.BgCardElevated else StudioColors.BgCard)
+                                        .border(
+                                            1.dp,
+                                            if (isSelected) StudioColors.AccentCyan else StudioColors.BorderSubtle,
+                                            RoundedCornerShape(8.dp),
+                                        )
+                                        .clickable { onSelectHfRepo(repo.id) }
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = repo.id,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = StudioColors.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${repo.downloads} downloads • ${repo.likes} likes",
+                                                fontSize = 10.sp,
+                                                color = StudioColors.TextSecondary,
+                                            )
+                                        }
+                                        Text(
+                                            text = if (isSelected) "▼" else "›",
+                                            fontSize = 14.sp,
+                                            color = StudioColors.AccentCyanBright,
+                                        )
+                                    }
+
+                                    if (isSelected) {
+                                        if (state.hfIsLoadingFiles) {
+                                            Text("Loading .gguf files...", fontSize = 10.sp, color = StudioColors.TextSecondary)
+                                        } else if (state.hfFiles.isEmpty()) {
+                                            Text("No .gguf files found in repo.", fontSize = 10.sp, color = StudioColors.TextMuted)
+                                        } else {
+                                            for (file in state.hfFiles) {
+                                                val mb = file.sizeBytes / (1024f * 1024f)
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(StudioColors.BgSurface)
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = file.fileName,
+                                                            fontSize = 11.sp,
+                                                            color = StudioColors.TextPrimary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Text(
+                                                            text = if (file.sizeBytes > 0L) String.format("%.1f MB", mb) else "Size unknown",
+                                                            fontSize = 10.sp,
+                                                            color = StudioColors.TextMuted,
+                                                        )
+                                                    }
+                                                    StudioHeaderChip(
+                                                        text = "Download",
+                                                        textColor = StudioColors.AccentCyanBright,
+                                                        onClick = { onDownloadHfFile(repo.id, file.fileName) },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Done")
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -995,7 +1425,7 @@ private fun CloudPrivacyConsentDialog(
         title = { Text("Cloud AI Privacy Notice") },
         text = {
             Text(
-                "Sending a prompt to OpenRouter transmits your prompt and a compact summary of the active scene, entities, and scripts to the selected verified-free model. API keys are encrypted in Android Keystore and never exported into .rge archives. You can also use Local Ollama completely offline on your LAN.",
+                "Sending a prompt to OpenRouter or OpenCode Zen transmits your prompt and a compact summary of the active scene, entities, and scripts to the selected verified-free model. API keys are encrypted in Android Keystore and never exported into .rge archives. You can also use Local Ollama completely offline on your LAN.",
             )
         },
         confirmButton = {

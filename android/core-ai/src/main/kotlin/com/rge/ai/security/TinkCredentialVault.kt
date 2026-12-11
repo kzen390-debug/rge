@@ -78,6 +78,38 @@ class TinkCredentialVault(
         }
     }
 
+    override suspend fun saveOpenCodeApiKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isEmpty()) {
+            clearOpenCodeApiKey()
+            return
+        }
+        val encrypted = aead.encrypt(
+            trimmed.toByteArray(StandardCharsets.UTF_8),
+            AAD_OPENCODE_KEY,
+        )
+        val encoded = Base64.getEncoder().encodeToString(encrypted)
+        dataStore.edit { prefs ->
+            prefs[KEY_OPENCODE_CIPHERTEXT] = encoded
+        }
+    }
+
+    override suspend fun getOpenCodeApiKey(): String? {
+        val prefs = dataStore.data.first()
+        val encoded = prefs[KEY_OPENCODE_CIPHERTEXT] ?: return null
+        return runCatching {
+            val ciphertext = Base64.getDecoder().decode(encoded)
+            val plaintext = aead.decrypt(ciphertext, AAD_OPENCODE_KEY)
+            String(plaintext, StandardCharsets.UTF_8)
+        }.getOrNull()
+    }
+
+    override suspend fun clearOpenCodeApiKey() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_OPENCODE_CIPHERTEXT)
+        }
+    }
+
     override suspend fun saveOllamaBaseUrl(url: String) {
         val validated = LocalNetworkGuard.requireAllowedOllamaUrl(url)
         dataStore.edit { prefs ->
@@ -134,8 +166,10 @@ class TinkCredentialVault(
         private const val KEYSET_PREF_FILE = "rge_ai_tink_keyset_prefs"
         private const val MASTER_KEY_URI = "android-keystore://rge_ai_master_key"
         private val AAD_OPENROUTER_KEY = "rge.ai.openrouter.api_key.v1".toByteArray(StandardCharsets.UTF_8)
+        private val AAD_OPENCODE_KEY = "rge.ai.opencode.api_key.v1".toByteArray(StandardCharsets.UTF_8)
 
         private val KEY_OPENROUTER_CIPHERTEXT = stringPreferencesKey("openrouter_api_key_enc")
+        private val KEY_OPENCODE_CIPHERTEXT = stringPreferencesKey("opencode_api_key_enc")
         private val KEY_OLLAMA_BASE_URL = stringPreferencesKey("ollama_base_url")
         private val KEY_ACTIVE_PROVIDER = stringPreferencesKey("active_provider")
         private val KEY_CLOUD_PRIVACY_CONSENT = booleanPreferencesKey("cloud_privacy_consent")

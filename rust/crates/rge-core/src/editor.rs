@@ -797,6 +797,36 @@ impl EditorSession {
         Ok(path.to_string())
     }
 
+    /// Removes an imported asset from the in-memory project archive and clears dangling sprite refs.
+    pub fn remove_asset(&mut self, world: &mut WorldState, path: &str) -> Result<(), String> {
+        if self.play_mode {
+            return Err("Stop Play mode before removing assets".to_string());
+        }
+        validate_entry_path(path).map_err(|e| e.to_string())?;
+        if !path.starts_with("assets/") {
+            return Err("only paths under `assets/` can be removed".to_string());
+        }
+        if world.project.assets.remove(path).is_none() {
+            return Err(format!("asset `{path}` not found"));
+        }
+        for scene in world.project.scenes.values_mut() {
+            for entity in &mut scene.entities {
+                if let Some(sprite) = &entity.sprite {
+                    if sprite.asset_path == path {
+                        entity.sprite = None;
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Returns raw bytes for an asset stored in the in-memory project archive.
+    pub fn asset_bytes<'a>(&self, world: &'a WorldState, path: &str) -> Option<&'a [u8]> {
+        world.project.assets.get(path).map(|b| b.as_slice())
+    }
+
     /// Updates a `.rhai` script's source, recompiles immediately, and returns any diagnostics.
     pub fn update_script_source(
         &mut self,

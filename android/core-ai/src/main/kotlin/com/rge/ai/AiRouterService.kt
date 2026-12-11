@@ -9,6 +9,7 @@ import com.rge.ai.policy.FreeModelPolicy
 import com.rge.ai.policy.QuotaSnapshot
 import com.rge.ai.provider.AiProviderAdapter
 import com.rge.ai.provider.OllamaLocalAdapter
+import com.rge.ai.provider.OpenCodeZenAdapter
 import com.rge.ai.provider.OpenRouterFreeAdapter
 import com.rge.ai.security.CredentialVault
 import kotlinx.coroutines.flow.Flow
@@ -31,6 +32,9 @@ class AiRouterService(
     private val openRouterAdapter: AiProviderAdapter = OpenRouterFreeAdapter(
         apiKeyProvider = { vault.getOpenRouterApiKey() },
     ),
+    private val openCodeZenAdapter: AiProviderAdapter = OpenCodeZenAdapter(
+        apiKeyProvider = { vault.getOpenCodeApiKey() },
+    ),
     private val ollamaAdapter: AiProviderAdapter = OllamaLocalAdapter(
         baseUrlProvider = { vault.getOllamaBaseUrl() },
     ),
@@ -41,6 +45,7 @@ class AiRouterService(
 
     fun adapterFor(provider: AiProviderKind): AiProviderAdapter = when (provider) {
         AiProviderKind.OPENROUTER_FREE -> openRouterAdapter
+        AiProviderKind.OPENCODE_ZEN -> openCodeZenAdapter
         AiProviderKind.OLLAMA_LOCAL -> ollamaAdapter
     }
 
@@ -85,7 +90,7 @@ class AiRouterService(
      * 2. Fail-closed [FreeModelPolicy.requireAllowed] verification.
      */
     fun streamChat(model: AiModelDescriptor, request: AiChatRequest): Flow<AiChatChunk> = flow {
-        if (model.provider == AiProviderKind.OPENROUTER_FREE && !vault.hasCloudPrivacyConsent()) {
+        if (model.provider != AiProviderKind.OLLAMA_LOCAL && !vault.hasCloudPrivacyConsent()) {
             throw CloudPrivacyConsentRequiredException()
         }
         val endpointUrl = if (model.provider == AiProviderKind.OLLAMA_LOCAL) {
@@ -101,7 +106,7 @@ class AiRouterService(
     }
 
     suspend fun completeChat(model: AiModelDescriptor, request: AiChatRequest): AiChatResponse {
-        if (model.provider == AiProviderKind.OPENROUTER_FREE && !vault.hasCloudPrivacyConsent()) {
+        if (model.provider != AiProviderKind.OLLAMA_LOCAL && !vault.hasCloudPrivacyConsent()) {
             throw CloudPrivacyConsentRequiredException()
         }
         val endpointUrl = if (model.provider == AiProviderKind.OLLAMA_LOCAL) {

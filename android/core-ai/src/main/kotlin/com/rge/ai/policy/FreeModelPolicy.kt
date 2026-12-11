@@ -68,6 +68,7 @@ object FreeModelPolicy {
 
         return when (model.provider) {
             AiProviderKind.OPENROUTER_FREE -> verifyOpenRouterFree(model)
+            AiProviderKind.OPENCODE_ZEN -> verifyOpenRouterFree(model)
             AiProviderKind.OLLAMA_LOCAL -> verifyOllamaLocal(model, endpointUrl)
         }
     }

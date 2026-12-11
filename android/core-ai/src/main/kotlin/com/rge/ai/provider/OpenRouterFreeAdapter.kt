@@ -291,12 +291,17 @@ class OpenRouterFreeAdapter(
             }
         }
 
+        fun optionalZeroField(key: String): String? {
+            if (!obj.containsKey(key)) return "0"
+            return (obj[key] as? JsonPrimitive)?.contentOrNull
+        }
+
         return ModelPricing(
-            prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull,
-            completion = obj["completion"]?.jsonPrimitive?.contentOrNull,
-            request = obj["request"]?.jsonPrimitive?.contentOrNull,
-            image = obj["image"]?.jsonPrimitive?.contentOrNull,
-            internalReasoning = obj["internal_reasoning"]?.jsonPrimitive?.contentOrNull,
+            prompt = (obj["prompt"] as? JsonPrimitive)?.contentOrNull,
+            completion = (obj["completion"] as? JsonPrimitive)?.contentOrNull,
+            request = optionalZeroField("request"),
+            image = optionalZeroField("image"),
+            internalReasoning = optionalZeroField("internal_reasoning"),
             hasConditionalOverrides = conditional,
         )
     }

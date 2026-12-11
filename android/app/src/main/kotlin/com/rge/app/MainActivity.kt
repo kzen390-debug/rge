@@ -48,6 +48,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.rge.ai.AiRouterService
+import com.rge.ai.local.HuggingFaceModelRepository
+import java.io.File
 import com.rge.ai.security.TinkCredentialVault
 import com.rge.aistudio.agent.GatewayMutationResult
 import com.rge.aistudio.agent.ProjectAgentGateway
@@ -196,6 +198,7 @@ private fun RgeVisualEditorScreen(
             scope = coroutineScope,
             snapshotProvider = snapshotFn,
             agentGateway = agentGateway,
+            localModelRepo = HuggingFaceModelRepository(File(context.applicationContext.filesDir, "models")),
         )
     }
 

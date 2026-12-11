@@ -14,6 +14,10 @@ interface CredentialVault {
     suspend fun getOpenRouterApiKey(): String?
     suspend fun clearOpenRouterApiKey()
 
+    suspend fun saveOpenCodeApiKey(apiKey: String) {}
+    suspend fun getOpenCodeApiKey(): String? = null
+    suspend fun clearOpenCodeApiKey() {}
+
     suspend fun saveOllamaBaseUrl(url: String)
     suspend fun getOllamaBaseUrl(): String
 
@@ -34,6 +38,7 @@ interface CredentialVault {
  */
 class InMemoryCredentialVault(
     private var openRouterKey: String? = null,
+    private var openCodeKey: String? = null,
     private var ollamaUrl: String = LocalNetworkGuard.DEFAULT_OLLAMA_URL,
     private var activeProvider: AiProviderKind = AiProviderKind.OPENROUTER_FREE,
     private var privacyConsent: Boolean = false,
@@ -48,6 +53,17 @@ class InMemoryCredentialVault(
 
     override suspend fun clearOpenRouterApiKey() {
         openRouterKey = null
+    }
+
+    override suspend fun saveOpenCodeApiKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        openCodeKey = trimmed.ifEmpty { null }
+    }
+
+    override suspend fun getOpenCodeApiKey(): String? = openCodeKey
+
+    override suspend fun clearOpenCodeApiKey() {
+        openCodeKey = null
     }
 
     override suspend fun saveOllamaBaseUrl(url: String) {

@@ -1,6 +1,10 @@
 package com.rge.aistudio.ui
 
 import com.rge.ai.AiRouterService
+import com.rge.ai.local.DownloadedLocalModel
+import com.rge.ai.local.HfGgufFile
+import com.rge.ai.local.HfModelSummary
+import com.rge.ai.local.HuggingFaceModelRepository
 import com.rge.ai.CloudPrivacyConsentRequiredException
 import com.rge.ai.policy.AiChatChunk
 import com.rge.ai.policy.AiChatRequest
@@ -48,7 +52,20 @@ data class AiStudioUiState(
     val isLoadingModels: Boolean = false,
     val isStreaming: Boolean = false,
     val hasOpenRouterKey: Boolean = false,
+    val hasOpenCodeKey: Boolean = false,
     val ollamaBaseUrl: String = LocalNetworkGuard.DEFAULT_OLLAMA_URL,
+    val hfQuery: String = "",
+    val hfResults: List<HfModelSummary> = emptyList(),
+    val hfIsSearching: Boolean = false,
+    val hfSelectedRepoId: String? = null,
+    val hfFiles: List<HfGgufFile> = emptyList(),
+    val hfIsLoadingFiles: Boolean = false,
+    val hfDownloadingFile: String? = null,
+    val hfDownloadProgress: Float = 0f,
+    val hfDownloadBytes: Long = 0L,
+    val hfTotalBytes: Long = 0L,
+    val downloadedLocalModels: List<DownloadedLocalModel> = emptyList(),
+    val hfError: String? = null,
     val hasCloudPrivacyConsent: Boolean = false,
     val showPrivacyConsentDialog: Boolean = false,
     val pendingPromptAfterConsent: String? = null,
@@ -77,6 +94,7 @@ class AiStudioController(
     private val snapshotProvider: () -> ProjectContextSnapshot,
     private val agentGateway: ProjectAgentGateway = ReadOnlySnapshotGateway(snapshotProvider),
     checkpointManager: ProjectCheckpointManager = ProjectCheckpointManager(),
+    private val localModelRepo: HuggingFaceModelRepository? = null,
 ) {
     private val agentExecutor = ProjectAgentExecutor(
         gateway = agentGateway,
@@ -93,6 +111,7 @@ class AiStudioController(
 
     private var messagesJob: Job? = null
     private var streamingJob: Job? = null
+    private var hfDownloadJob: Job? = null
 
     companion object {
         private const val MAX_TOOL_ROUNDS = 3
@@ -102,8 +121,10 @@ class AiStudioController(
         scope.launch {
             val provider = router.vault.getActiveProvider()
             val hasKey = !router.vault.getOpenRouterApiKey().isNullOrBlank()
+            val hasCodeKey = !router.vault.getOpenCodeApiKey().isNullOrBlank()
             val ollamaUrl = router.vault.getOllamaBaseUrl()
             val consent = router.vault.hasCloudPrivacyConsent()
+            val downloaded = localModelRepo?.listDownloadedModels().orEmpty()
 
             val session = repository.getOrCreateDefaultSession(
                 projectKey = projectKey,
@@ -120,7 +141,9 @@ class AiStudioController(
                     activeProvider = provider,
                     selectedModelId = session.modelId,
                     hasOpenRouterKey = hasKey,
+                    hasOpenCodeKey = hasCodeKey,
                     ollamaBaseUrl = ollamaUrl,
+                    downloadedLocalModels = downloaded,
                     hasCloudPrivacyConsent = consent,
                     checkpoints = agentExecutor.checkpointManager.listCheckpoints(),
                 )
@@ -201,6 +224,144 @@ class AiStudioController(
             }
             if (_uiState.value.activeProvider == AiProviderKind.OPENROUTER_FREE) {
                 refreshCatalogAndQuota(forceRefresh = true)
+            }
+        }
+    }
+
+    fun saveOpenCodeKey(rawKey: String) {
+        scope.launch {
+            router.vault.saveOpenCodeApiKey(rawKey)
+            val hasKey = !router.vault.getOpenCodeApiKey().isNullOrBlank()
+            _uiState.update {
+                it.copy(
+                    hasOpenCodeKey = hasKey,
+                    statusMessage = if (hasKey) "OpenCode Zen key encrypted in Keystore" else "OpenCode Zen key cleared",
+                    errorMessage = null,
+                )
+            }
+            if (_uiState.value.activeProvider == AiProviderKind.OPENCODE_ZEN) {
+                refreshCatalogAndQuota(forceRefresh = true)
+            }
+        }
+    }
+
+    fun searchHuggingFaceModels(query: String = _uiState.value.hfQuery) {
+        val repo = localModelRepo ?: return
+        scope.launch {
+            _uiState.update {
+                it.copy(
+                    hfQuery = query,
+                    hfIsSearching = true,
+                    hfError = null,
+                    hfSelectedRepoId = null,
+                    hfFiles = emptyList(),
+                )
+            }
+            runCatching { repo.searchGgufModels(query = query) }
+                .onSuccess { list ->
+                    _uiState.update { it.copy(hfResults = list, hfIsSearching = false) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            hfIsSearching = false,
+                            hfError = err.message ?: "Hugging Face search failed",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun selectHuggingFaceRepo(repoId: String) {
+        val repo = localModelRepo ?: return
+        scope.launch {
+            _uiState.update {
+                it.copy(
+                    hfSelectedRepoId = repoId,
+                    hfIsLoadingFiles = true,
+                    hfFiles = emptyList(),
+                    hfError = null,
+                )
+            }
+            runCatching { repo.fetchGgufFiles(repoId) }
+                .onSuccess { files ->
+                    _uiState.update { it.copy(hfFiles = files, hfIsLoadingFiles = false) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            hfIsLoadingFiles = false,
+                            hfError = err.message ?: "Failed to load GGUF files",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun downloadHuggingFaceFile(repoId: String, fileName: String) {
+        val repo = localModelRepo ?: return
+        hfDownloadJob?.cancel()
+        hfDownloadJob = scope.launch {
+            _uiState.update {
+                it.copy(
+                    hfDownloadingFile = fileName,
+                    hfDownloadProgress = 0f,
+                    hfDownloadBytes = 0L,
+                    hfTotalBytes = 0L,
+                    hfError = null,
+                )
+            }
+            runCatching {
+                repo.downloadGgufModel(repoId, fileName) { downloaded, total ->
+                    val pct = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    _uiState.update {
+                        it.copy(
+                            hfDownloadProgress = pct,
+                            hfDownloadBytes = downloaded,
+                            hfTotalBytes = total,
+                        )
+                    }
+                }
+            }.onSuccess { savedFile ->
+                _uiState.update {
+                    it.copy(
+                        hfDownloadingFile = null,
+                        hfDownloadProgress = 1f,
+                        downloadedLocalModels = repo.listDownloadedModels(),
+                        statusMessage = "Downloaded ${savedFile.name}",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        hfDownloadingFile = null,
+                        hfError = err.message ?: "Download failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelHuggingFaceDownload() {
+        hfDownloadJob?.cancel()
+        hfDownloadJob = null
+        _uiState.update {
+            it.copy(
+                hfDownloadingFile = null,
+                hfDownloadProgress = 0f,
+                statusMessage = "Model download cancelled",
+            )
+        }
+    }
+
+    fun deleteDownloadedLocalModel(fileName: String) {
+        val repo = localModelRepo ?: return
+        if (repo.deleteDownloadedModel(fileName)) {
+            _uiState.update {
+                it.copy(
+                    downloadedLocalModels = repo.listDownloadedModels(),
+                    statusMessage = "Deleted $fileName",
+                )
             }
         }
     }
@@ -339,7 +500,7 @@ class AiStudioController(
         if (_uiState.value.isStreaming || _uiState.value.isRepairing) return
 
         val state = _uiState.value
-        if (state.activeProvider == AiProviderKind.OPENROUTER_FREE && !state.hasCloudPrivacyConsent) {
+        if (state.activeProvider != AiProviderKind.OLLAMA_LOCAL && !state.hasCloudPrivacyConsent) {
             _uiState.update { it.copy(showPrivacyConsentDialog = true) }
             return
         }
@@ -459,7 +620,7 @@ class AiStudioController(
         if (prompt.isEmpty() || _uiState.value.isStreaming) return
 
         val state = _uiState.value
-        if (state.activeProvider == AiProviderKind.OPENROUTER_FREE && !state.hasCloudPrivacyConsent) {
+        if (state.activeProvider != AiProviderKind.OLLAMA_LOCAL && !state.hasCloudPrivacyConsent) {
             _uiState.update {
                 it.copy(
                     showPrivacyConsentDialog = true,
@@ -473,7 +634,7 @@ class AiStudioController(
             ?: state.availableModels.firstOrNull()
         if (model == null) {
             _uiState.update {
-                it.copy(errorMessage = "No verified free model available. Refresh catalog or switch to Local Ollama.")
+                it.copy(errorMessage = "No verified free model available. Tap Refresh or switch to OpenCode Zen / Local Ollama.")
             }
             return
         }
@@ -761,6 +922,7 @@ class AiStudioController(
 
     private fun providerLabel(provider: AiProviderKind): String = when (provider) {
         AiProviderKind.OPENROUTER_FREE -> "OpenRouter (Free)"
+        AiProviderKind.OPENCODE_ZEN -> "OpenCode Zen (Free)"
         AiProviderKind.OLLAMA_LOCAL -> "Local Ollama (LAN)"
     }
 }

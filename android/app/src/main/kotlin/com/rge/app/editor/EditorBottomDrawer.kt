@@ -1,5 +1,6 @@
 package com.rge.app.editor
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1073,19 +1076,43 @@ private fun AssetsPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val thumb = if (isSprite) {
+                        remember(asset.path, asset.sizeBytes) {
+                            editor.getAssetThumbnail(asset.path)
+                        }
+                    } else {
+                        null
+                    }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(34.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (isSprite) RgeIdeColors.AccentCyanMuted else RgeIdeColors.EmeraldMuted),
+                            .background(
+                                if (thumb != null) RgeIdeColors.BgCanvas
+                                else if (isSprite) RgeIdeColors.AccentCyanMuted
+                                else RgeIdeColors.EmeraldMuted,
+                            )
+                            .border(1.dp, RgeIdeColors.BorderMuted, RoundedCornerShape(6.dp)),
                     ) {
-                        Text(
-                            text = if (isSprite) "PNG" else "WAV",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isSprite) RgeIdeColors.AccentCyanBright else RgeIdeColors.EmeraldBright,
-                        )
+                        if (thumb != null) {
+                            Image(
+                                bitmap = thumb,
+                                contentDescription = asset.path,
+                                contentScale = ContentScale.Fit,
+                                filterQuality = FilterQuality.None,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .padding(2.dp),
+                            )
+                        } else {
+                            Text(
+                                text = if (isSprite) "IMG" else "WAV",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSprite) RgeIdeColors.AccentCyanBright else RgeIdeColors.EmeraldBright,
+                            )
+                        }
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
@@ -1106,25 +1133,41 @@ private fun AssetsPanel(
                         )
                     }
 
-                    if (!readOnly && isSprite) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (hasSelection) {
+                    if (!readOnly) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isSprite) {
+                                if (hasSelection) {
+                                    IdeSmallButton(
+                                        text = "+ Layer",
+                                        accent = true,
+                                        onClick = {
+                                            editor.addLayerToEntity(spriteAsset = asset.path)
+                                        },
+                                    )
+                                }
                                 IdeSmallButton(
-                                    text = "+ Layer",
-                                    accent = true,
+                                    text = "Spawn",
+                                    accent = false,
                                     onClick = {
-                                        editor.addLayerToEntity(spriteAsset = asset.path)
+                                        val baseName = asset.path.substringAfterLast('/').substringBeforeLast('.')
+                                        editor.createEntity(name = baseName.ifEmpty { "Sprite" }, spriteAsset = asset.path)
                                     },
                                 )
                             }
-                            IdeSmallButton(
-                                text = "Spawn",
-                                accent = false,
-                                onClick = {
-                                    val baseName = asset.path.substringAfterLast('/').substringBeforeLast('.')
-                                    editor.createEntity(name = baseName.ifEmpty { "Sprite" }, spriteAsset = asset.path)
-                                },
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(RgeIdeColors.DangerMuted)
+                                    .border(1.dp, RgeIdeColors.Danger.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                                    .clickable { editor.removeAsset(asset.path) },
+                            ) {
+                                IdeTrashIcon(color = RgeIdeColors.DangerBright, size = 13.dp)
+                            }
                         }
                     }
                 }

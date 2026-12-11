@@ -274,6 +274,18 @@ impl EngineRuntime {
         self.editor.import_asset_bytes(world, path, bytes)
     }
 
+    pub fn remove_asset(&mut self, path: &str) -> Result<(), String> {
+        let Some(world) = &mut self.world else {
+            return Err("no project loaded".to_string());
+        };
+        self.editor.remove_asset(world, path)
+    }
+
+    pub fn asset_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        let world = self.world.as_ref()?;
+        self.editor.asset_bytes(world, path).map(|b| b.to_vec())
+    }
+
     pub fn update_script_source(
         &mut self,
         path: &str,
@@ -875,6 +887,43 @@ pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeImportAssetByte
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeRemoveAsset(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    path: JString<'_>,
+) -> jstring {
+    let asset_path: String = env.get_string(&path).map(Into::into).unwrap_or_default();
+    let resp = with_handle(
+        handle,
+        "{\"ok\":false,\"error\":\"invalid handle\"}".to_string(),
+        |rt| match rt.remove_asset(&asset_path) {
+            Ok(()) => serde_json::json!({ "ok": true, "path": asset_path }).to_string(),
+            Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
+        },
+    );
+    to_jstring(&env, resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeGetAssetBytes(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    path: JString<'_>,
+) -> jbyteArray {
+    let asset_path: String = env.get_string(&path).map(Into::into).unwrap_or_default();
+    let bytes = with_handle(handle, None, |rt| rt.asset_bytes(&asset_path));
+    match bytes {
+        Some(data) => env
+            .byte_array_from_slice(&data)
+            .map(|arr| arr.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_rge_bridge_RgeNativeBridge_nativeUpdateScriptSource(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -1018,6 +1067,17 @@ mod tests {
             rt2.load_project_bytes(&exported).unwrap(),
             "Starter Platformer"
         );
+
+        // Import, read bytes, and remove an asset cleanly.
+        let sample_png = vec![137u8, 80, 78, 71, 13, 10, 26, 10];
+        let saved = rt
+            .import_asset_bytes("assets/sprites/test_badge.png", sample_png.clone())
+            .expect("import should succeed");
+        assert_eq!(saved, "assets/sprites/test_badge.png");
+        assert_eq!(rt.asset_bytes("assets/sprites/test_badge.png"), Some(sample_png));
+        rt.remove_asset("assets/sprites/test_badge.png")
+            .expect("remove should succeed");
+        assert!(rt.asset_bytes("assets/sprites/test_badge.png").is_none());
 
         // Run embedded deterministic tests via rge-testkit JNI path without mutating world state.
         let test_report: serde_json::Value =

@@ -39,11 +39,12 @@ data class DownloadedLocalModel(
  * Searches Hugging Face Hub for GGUF-quantized local models, inspects `.gguf` files,
  * and downloads them atomically into the app's local `models/` directory.
  */
-class HuggingFaceModelRepository(
+class HuggingFaceModelRepository internal constructor(
     private val modelsDir: File,
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val httpClient: OkHttpClient = defaultHttpClient(),
 ) {
+    constructor(modelsDir: File) : this(modelsDir, DEFAULT_BASE_URL, defaultHttpClient())
     suspend fun searchGgufModels(query: String = "", limit: Int = 20): List<HfModelSummary> =
         withContext(Dispatchers.IO) {
             val encoded = URLEncoder.encode(query.trim(), "UTF-8")

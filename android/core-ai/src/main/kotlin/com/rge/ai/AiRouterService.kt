@@ -32,13 +32,13 @@ class AiRouterService(
     private val openRouterAdapter: AiProviderAdapter = OpenRouterFreeAdapter(
         apiKeyProvider = { vault.getOpenRouterApiKey() },
     ),
-    private val openCodeZenAdapter: AiProviderAdapter = OpenCodeZenAdapter(
-        apiKeyProvider = { vault.getOpenCodeApiKey() },
-    ),
     private val ollamaAdapter: AiProviderAdapter = OllamaLocalAdapter(
         baseUrlProvider = { vault.getOllamaBaseUrl() },
     ),
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val openCodeZenAdapter: AiProviderAdapter = OpenCodeZenAdapter(
+        apiKeyProvider = { vault.getOpenCodeApiKey() },
+    ),
 ) {
     private val cacheMutex = Mutex()
     private val catalogCache = mutableMapOf<AiProviderKind, List<AiModelDescriptor>>()

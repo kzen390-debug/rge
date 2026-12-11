@@ -1074,7 +1074,10 @@ mod tests {
             .import_asset_bytes("assets/sprites/test_badge.png", sample_png.clone())
             .expect("import should succeed");
         assert_eq!(saved, "assets/sprites/test_badge.png");
-        assert_eq!(rt.asset_bytes("assets/sprites/test_badge.png"), Some(sample_png));
+        assert_eq!(
+            rt.asset_bytes("assets/sprites/test_badge.png"),
+            Some(sample_png)
+        );
         rt.remove_asset("assets/sprites/test_badge.png")
             .expect("remove should succeed");
         assert!(rt.asset_bytes("assets/sprites/test_badge.png").is_none());
